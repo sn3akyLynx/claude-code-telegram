@@ -4,7 +4,7 @@ Provides simple interface for bot handlers.
 """
 
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import structlog
 
@@ -13,6 +13,7 @@ from .exceptions import ClaudeToolValidationError
 from .monitor import ToolMonitor
 from .sdk_integration import ClaudeResponse, ClaudeSDKManager, StreamUpdate
 from .session import SessionManager
+from .tool_gate import ToolGate
 
 logger = structlog.get_logger()
 
@@ -78,11 +79,25 @@ class ClaudeIntegration:
         validation_errors = []
         blocked_tools = set()
 
+        enforce = self.config.tool_validation_mode == "enforce"
+
+        async def tool_gate(
+            tool_name: str, tool_input: Dict[str, Any]
+        ) -> Tuple[bool, Optional[str]]:
+            """Pre-execution gate (PreToolUse hook) reusing ToolMonitor rules."""
+            monitor = self.tool_monitor
+            if monitor is None:
+                return True, None
+            return await monitor.validate_tool_call(
+                tool_name, tool_input, working_directory, user_id
+            )
+
         async def stream_handler(update: StreamUpdate):
             nonlocal tools_validated
 
-            # Validate tool calls
-            if update.tool_calls:
+            # Validate tool calls post-hoc (observe mode). In enforce mode the
+            # PreToolUse gate already evaluated them before execution.
+            if update.tool_calls and not enforce:
                 for tool_call in update.tool_calls:
                     tool_name = tool_call["name"]
                     valid, error = await self.tool_monitor.validate_tool_call(
@@ -148,6 +163,7 @@ class ClaudeIntegration:
                     session_id=claude_session_id,
                     continue_session=should_continue,
                     stream_callback=stream_handler,
+                    tool_gate=tool_gate if enforce else None,
                 )
             except Exception as resume_error:
                 # If resume failed (e.g., session expired on Claude's side),
@@ -174,6 +190,7 @@ class ClaudeIntegration:
                         session_id=None,
                         continue_session=False,
                         stream_callback=stream_handler,
+                        tool_gate=tool_gate if enforce else None,
                     )
                 else:
                     raise
@@ -255,14 +272,19 @@ class ClaudeIntegration:
         session_id: Optional[str] = None,
         continue_session: bool = False,
         stream_callback: Optional[Callable] = None,
+        tool_gate: Optional[ToolGate] = None,
     ) -> ClaudeResponse:
         """Execute command via SDK."""
+        kwargs: Dict[str, Any] = {}
+        if tool_gate is not None:
+            kwargs["tool_gate"] = tool_gate
         return await self.sdk_manager.execute_command(
             prompt=prompt,
             working_directory=working_directory,
             session_id=session_id,
             continue_session=continue_session,
             stream_callback=stream_callback,
+            **kwargs,
         )
 
     async def _find_resumable_session(

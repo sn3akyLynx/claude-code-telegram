@@ -32,12 +32,14 @@ from claude_agent_sdk._errors import MessageParseError
 from claude_agent_sdk._internal.message_parser import parse_message
 
 from ..config.settings import Settings
+from ..security.env_isolation import scrub_bot_secrets
 from .exceptions import (
     ClaudeMCPError,
     ClaudeParsingError,
     ClaudeProcessError,
     ClaudeTimeoutError,
 )
+from .tool_gate import ToolGate, build_pre_tool_use_hooks
 
 logger = structlog.get_logger()
 
@@ -149,6 +151,10 @@ class ClaudeSDKManager:
         else:
             logger.info("No API key provided, using existing Claude CLI authentication")
 
+        # The SDK spawns the CLI with {**os.environ, **options.env}, so bot
+        # secrets must not stay in os.environ (settings are already loaded).
+        scrub_bot_secrets()
+
     async def execute_command(
         self,
         prompt: str,
@@ -156,8 +162,15 @@ class ClaudeSDKManager:
         session_id: Optional[str] = None,
         continue_session: bool = False,
         stream_callback: Optional[Callable[[StreamUpdate], None]] = None,
+        tool_gate: Optional[ToolGate] = None,
     ) -> ClaudeResponse:
-        """Execute Claude Code command via SDK."""
+        """Execute Claude Code command via SDK.
+
+        ``tool_gate`` is registered as a ``PreToolUse`` hook only when
+        ``TOOL_VALIDATION_MODE=enforce``; denied calls never execute.
+        """
+        # Re-scrub in case something re-populated os.environ since startup.
+        scrub_bot_secrets()
         start_time = asyncio.get_event_loop().time()
 
         logger.info(
@@ -186,6 +199,15 @@ class ClaudeSDKManager:
                     "Use relative paths."
                 ),
             )
+
+            if self.config.tool_validation_mode == "enforce":
+                if tool_gate is None:
+                    logger.warning(
+                        "TOOL_VALIDATION_MODE=enforce but no tool gate supplied; "
+                        "tool calls are not blocked before execution"
+                    )
+                else:
+                    options.hooks = build_pre_tool_use_hooks(tool_gate)
 
             # Pass MCP server configuration if enabled
             if self.config.enable_mcp and self.config.mcp_config_path:

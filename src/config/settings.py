@@ -62,6 +62,13 @@ class Settings(BaseSettings):
         False,
         description="Allow all Claude tools by bypassing tool validation checks",
     )
+    tool_validation_mode: Literal["observe", "enforce"] = Field(
+        "observe",
+        description=(
+            "observe: validate tool calls after dispatch and report violations; "
+            "enforce: also block disallowed tool calls before execution"
+        ),
+    )
     restrict_working_directory: bool = Field(
         False,
         description="Contain agentic working-directory selection to approved directory",
@@ -238,6 +245,12 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(
         env_file=".env", env_file_encoding="utf-8", case_sensitive=False, extra="ignore"
     )
+
+    @field_validator("tool_validation_mode", mode="before")
+    @classmethod
+    def normalize_tool_validation_mode(cls, v: Any) -> Any:
+        """Accept any casing/whitespace for the tool validation mode."""
+        return v.strip().lower() if isinstance(v, str) else v
 
     @field_validator("allowed_users", "notification_chat_ids", mode="before")
     @classmethod

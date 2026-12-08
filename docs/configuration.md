@@ -59,7 +59,97 @@ DISABLE_SECURITY_PATTERNS=false
 # Disable ToolMonitor allowlist/disallowlist checks (default: false)
 # WARNING: This only skips tool-name allow/disallow checks; path and Bash safety checks still apply.
 DISABLE_TOOL_VALIDATION=false
+
+# Tool validation mode: observe (default) or enforce
+# observe: ToolMonitor validates tool calls after the SDK dispatched them and reports violations.
+# enforce: the same ToolMonitor rules also run in a PreToolUse hook and block the call before execution.
+TOOL_VALIDATION_MODE=observe
 ```
+
+##### Tool validation mode (`TOOL_VALIDATION_MODE`)
+
+`enforce` reuses the existing rules only: `CLAUDE_ALLOWED_TOOLS`,
+`CLAUDE_DISALLOWED_TOOLS`, and the file-tool path boundary check
+(`Read`/`Write`/`Edit` and the legacy `read_file`/`edit_file`/`create_file`
+names) against `APPROVED_DIRECTORY`. It adds no second tool list, no Bash
+blocklist in agentic mode, no per-command approval prompts, and does not change
+`permission_mode` or the sandbox settings.
+
+Mechanism: with `claude-agent-sdk` 0.2.190, `ClaudeAgentOptions.hooks` gets a
+`PreToolUse` hook (`src/claude/tool_gate.py`). The CLI awaits the hook before
+running the tool; the hook returns `permissionDecision: "deny"` for rejected
+calls, and `{}` (no opinion, no added prompt) for accepted ones. The hook fails
+closed if validation itself raises. `can_use_tool` is deliberately not used:
+the SDK only invokes it when the CLI permission result is "ask", so tools in
+`allowed_tools` (the default) would never reach it, and registering it switches
+the CLI to the stdio permission prompt tool.
+
+Interaction with other settings:
+
+- `DISABLE_TOOL_VALIDATION=true` still skips only the allow/disallow name
+  checks, in both modes. In `enforce` the path checks are still enforced.
+- In `enforce` the post-hoc stream validation is skipped (the hook is the single
+  evaluation point), so denied calls are logged and recorded in
+  `ToolMonitor.security_violations`, and Claude receives the deny reason, but
+  the Telegram "Tool Access Blocked" error reply is not generated.
+- `CLAUDE_ALLOWED_TOOLS`/`CLAUDE_DISALLOWED_TOOLS` entries are compared by exact
+  tool name (existing `ToolMonitor` behaviour). A pattern entry such as
+  `Bash(git:*)` does not match the tool name `Bash`, so in `enforce` it would
+  deny `Bash`; use plain tool names with this mode.
+- With `ENABLE_MCP=true`, MCP tools (`mcp__<server>__<tool>`) are subject to
+  the same allow-list: in `enforce` each MCP tool the agent should use must be
+  listed by its exact name in `CLAUDE_ALLOWED_TOOLS`, otherwise it is denied.
+- Start with `observe`, check logs for `Tool not allowed`/`Invalid file path`
+  warnings, then switch to `enforce`.
+
+##### Secret isolation for Claude subprocesses
+
+The SDK spawns the CLI with `{**os.environ, **options.env}`
+(`SubprocessCLITransport.connect`, `_internal/transport/subprocess_cli.py`
+around lines 851-860 in 0.2.190); `options.env` can add or override keys but
+cannot remove inherited ones. The bot therefore removes its own secrets from
+`os.environ` when `ClaudeSDKManager` is created and again before every
+command (`src/security/env_isolation.py`): `TELEGRAM_BOT_TOKEN`,
+`WEBHOOK_SECRET_TOKEN`, `GITHUB_WEBHOOK_SECRET`, `WEBHOOK_API_SECRET` and
+`AUTH_TOKEN_SECRET`. The list is derived from the secret-bearing `Settings`
+fields (a test fails if a new one is added without being covered). Settings
+values are unaffected because they are already loaded. `ANTHROPIC_*`,
+`CLAUDE_*`, Bedrock/Vertex/AWS/Google variables and `~/.claude` credentials
+are never touched.
+
+##### Residual limitations
+
+- Hooks only see tool calls the CLI routes through its tool pipeline. Path
+  rules are the existing ones: `Glob`, `Grep`, `LS`, `NotebookEdit`,
+  `MultiEdit` and Bash command arguments are not path-checked by
+  `ToolMonitor` (Bash relies on the OS sandbox plus the accepted
+  `SANDBOX_EXCLUDED_COMMANDS` defaults; excluded commands run unsandboxed).
+- The hook runs in the bot process; a hook timeout or SDK/CLI failure is
+  CLI-defined. The bot denies on its own validation errors but cannot make
+  the CLI fail closed on transport faults (`HookMatcher.on_failure="block"`
+  is not used to stay compatible with older user-supplied CLIs).
+- Scrubbing removes secrets from the bot's in-process environment only.
+  Variables present in the initial process environment (not loaded from
+  `.env` by `load_dotenv`) may still be readable by same-user processes via
+  `/proc/<bot pid>/environ`, and the `.env` file itself is readable by Claude
+  Bash commands unless excluded by the sandbox. Run the bot as a dedicated
+  user, keep `.env` outside `APPROVED_DIRECTORY` and mode 0600.
+- `MCP` servers and `ANTHROPIC_API_KEY` are intentionally passed through.
+
+##### Claude Agent SDK version
+
+Pinned to `claude-agent-sdk==0.2.190` (PyPI, released 2026-12-04; requires
+Python >=3.10, `mcp>=1.23,<3`, `jsonschema`, `sniffio`). It bundles Claude
+Code CLI 2.1.337 (`claude_agent_sdk/_bundled/claude.version`); a user-supplied
+`CLAUDE_CLI_PATH` or `claude` on `PATH` is still preferred. Release notes:
+<https://github.com/anthropics/claude-agent-sdk-python/blob/main/CHANGELOG.md>
+(0.2.121 is the issue's minimum and fixes argv flag injection via `resume`/`session_id`; the changelog on `main` currently ends at 0.2.178, so 0.2.190 behavior was verified directly in the installed source; 0.2.128 documents that
+`can_use_tool` is shadowed by `allowed_tools`; 0.2.129 breaking change: invalid
+`skills` names raise `ValueError`, which the bot does not use; 0.2.177 adds
+`HookMatcher.on_failure`). The bot still relies on the private
+`ClaudeSDKClient._query.receive_messages()` and
+`claude_agent_sdk._internal.message_parser.parse_message`; both exist in
+0.2.190 and are covered by the SDK integration tests.
 
 #### Working-Directory Containment
 
