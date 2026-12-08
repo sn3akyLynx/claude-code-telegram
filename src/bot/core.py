@@ -176,9 +176,14 @@ class ClaudeCodeBot:
         try:
             self.is_running = True
 
+            # PTB's Application.run_webhook() is a synchronous, loop-owning
+            # helper and cannot be awaited; drive the lifecycle manually.
+            await self.app.initialize()
+            await self.app.start()
+
             if self.settings.webhook_url:
                 # Webhook mode
-                await self.app.run_webhook(
+                await self.app.updater.start_webhook(
                     listen=self.settings.webhook_listen,
                     port=self.settings.webhook_port,
                     url_path=self.settings.webhook_path,
@@ -188,17 +193,15 @@ class ClaudeCodeBot:
                     allowed_updates=Update.ALL_TYPES,
                 )
             else:
-                # Polling mode - initialize and start polling manually
-                await self.app.initialize()
-                await self.app.start()
+                # Polling mode
                 await self.app.updater.start_polling(
                     allowed_updates=Update.ALL_TYPES,
                     drop_pending_updates=True,
                 )
 
-                # Keep running until manually stopped
-                while self.is_running:
-                    await asyncio.sleep(1)
+            # Keep running until manually stopped
+            while self.is_running:
+                await asyncio.sleep(1)
         except Exception as e:
             logger.error("Error running bot", error=str(e))
             raise ClaudeCodeTelegramError(f"Failed to start bot: {str(e)}") from e

@@ -97,29 +97,79 @@ def test_non_loopback_listener_can_be_explicitly_enabled(tmp_path):
     assert settings.webhook_allow_non_loopback is True
 
 
-async def test_bot_passes_secret_and_loopback_listener_to_ptb(tmp_path):
-    """The production bot forwards the secured settings to PTB's receiver."""
+async def test_real_bot_start_serves_authenticated_webhook_and_stops_cleanly(
+    tmp_path, monkeypatch
+):
+    """The real ClaudeCodeBot.start() brings up PTB's webhook server (R-7).
+
+    Application.run_webhook() is synchronous and loop-owning, so awaiting it
+    fails at runtime; start() must drive initialize/start/start_webhook itself.
+    Only Bot API network calls are mocked.
+    """
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+
     settings = make_settings(
         tmp_path,
         webhook_url="https://bot.example.test/telegram",
         webhook_secret_token=TEST_SECRET,
+        webhook_port=port,
     )
+    user = User(123456, "Test", True, username="test_bot")
+    monkeypatch.setattr(ExtBot, "get_me", AsyncMock(return_value=user))
+    # The mocked get_me bypasses Bot's normal cache population.
+    monkeypatch.setattr(ExtBot, "bot", property(lambda self: user))
+    monkeypatch.setattr(ExtBot, "delete_webhook", AsyncMock(return_value=True))
+    monkeypatch.setattr(ExtBot, "set_my_commands", AsyncMock(return_value=True))
+    set_webhook = AsyncMock(return_value=True)
+    monkeypatch.setattr(ExtBot, "set_webhook", set_webhook)
+
     bot = ClaudeCodeBot(settings, {})
-    bot.initialize = AsyncMock()
-    bot.app = MagicMock()
-    bot.app.run_webhook = AsyncMock()
+    start_task = asyncio.create_task(bot.start())
+    try:
+        async with httpx.AsyncClient(
+            base_url=f"http://127.0.0.1:{port}", trust_env=False, timeout=5
+        ) as client:
+            payload = {"update_id": 1}
+            for _ in range(100):
+                if start_task.done():
+                    start_task.result()  # surface startup errors
+                try:
+                    missing = await client.post(settings.webhook_path, json=payload)
+                    break
+                except httpx.TransportError:
+                    await asyncio.sleep(0.05)
+            else:
+                pytest.fail("webhook server did not come up")
 
-    await bot.start()
+            assert missing.status_code == 403
+            wrong = await client.post(
+                settings.webhook_path,
+                json=payload,
+                headers={"X-Telegram-Bot-Api-Secret-Token": "incorrect"},
+            )
+            assert wrong.status_code == 403
+            ok = await client.post(
+                settings.webhook_path,
+                json=payload,
+                headers={"X-Telegram-Bot-Api-Secret-Token": TEST_SECRET},
+            )
+            assert ok.status_code == 200
 
-    bot.app.run_webhook.assert_awaited_once_with(
-        listen="127.0.0.1",
-        port=settings.webhook_port,
-        url_path=settings.webhook_path,
-        webhook_url=settings.webhook_url,
-        secret_token=TEST_SECRET,
-        drop_pending_updates=True,
-        allowed_updates=Update.ALL_TYPES,
-    )
+        assert bot.is_running
+        assert set_webhook.await_args.kwargs["secret_token"] == TEST_SECRET
+        assert set_webhook.await_args.kwargs["url"] == settings.webhook_url
+    finally:
+        if bot.is_running:
+            await bot.stop()
+        await asyncio.wait_for(start_task, timeout=5)
+
+    assert not bot.app.updater.running
+    assert not bot.app.running
+    with pytest.raises(httpx.TransportError):
+        async with httpx.AsyncClient(trust_env=False, timeout=2) as client:
+            await client.post(f"http://127.0.0.1:{port}{settings.webhook_path}")
 
 
 def test_ptb_webhook_dependencies_are_installed():
@@ -137,7 +187,7 @@ async def test_polling_mode_does_not_require_webhook_secret_or_listener(tmp_path
     bot.app = MagicMock()
     bot.app.initialize = AsyncMock()
     bot.app.start = AsyncMock()
-    bot.app.run_webhook = AsyncMock()
+    bot.app.updater.start_webhook = AsyncMock()
 
     async def finish_polling_start(**kwargs):
         bot.is_running = False
@@ -150,7 +200,7 @@ async def test_polling_mode_does_not_require_webhook_secret_or_listener(tmp_path
         allowed_updates=Update.ALL_TYPES,
         drop_pending_updates=True,
     )
-    bot.app.run_webhook.assert_not_awaited()
+    bot.app.updater.start_webhook.assert_not_awaited()
 
 
 async def test_loopback_http_secret_rejections_and_normal_update_processing(
