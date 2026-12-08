@@ -11,6 +11,7 @@ from ...claude.facade import ClaudeIntegration
 from ...config.settings import Settings
 from ...security.audit import AuditLogger
 from ...security.validators import SecurityValidator
+from ..features.session_export import ExportFormat
 from ..utils.html_format import escape_html
 
 logger = structlog.get_logger()
@@ -1232,6 +1233,16 @@ async def handle_export_callback(
         )
         return
 
+    try:
+        selected_format = ExportFormat(export_format)
+    except ValueError:
+        await query.edit_message_text(
+            "❌ <b>Invalid Export Format</b>\n\n"
+            "This export format is not recognized.",
+            parse_mode="HTML",
+        )
+        return
+
     session_exporter = features.get_session_export() if features else None
     if not session_exporter:
         await query.edit_message_text(
@@ -1260,7 +1271,7 @@ async def handle_export_callback(
 
         # Export session
         exported_session = await session_exporter.export_session(
-            claude_session_id, export_format
+            user_id, claude_session_id, selected_format
         )
 
         # Send the exported file
@@ -1274,7 +1285,7 @@ async def handle_export_callback(
             filename=exported_session.filename,
             caption=(
                 f"📤 <b>Session Export Complete</b>\n\n"
-                f"Format: {escape_html(exported_session.format.upper())}\n"
+                f"Format: {escape_html(exported_session.format.value.upper())}\n"
                 f"Size: {exported_session.size_bytes:,} bytes\n"
                 f"Created: {exported_session.created_at.strftime('%Y-%m-%d %H:%M:%S')}"
             ),

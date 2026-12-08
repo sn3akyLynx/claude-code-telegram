@@ -1,9 +1,12 @@
 """Session export functionality for exporting chat history in various formats."""
 
+import html
 import json
+import re
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from enum import Enum
+from typing import Any, Dict, List
 
 from src.storage.facade import Storage
 from src.utils.constants import MAX_SESSION_LENGTH
@@ -59,15 +62,24 @@ class SessionExporter:
         Raises:
             ValueError: If session not found or invalid format
         """
-        # Get session data
-        session = await self.storage.get_session(user_id, session_id)
-        if not session:
+        # Get session data (and enforce ownership)
+        session_model = await self.storage.sessions.get_session(session_id)
+        if not session_model or session_model.user_id != user_id:
             raise ValueError(f"Session {session_id} not found")
 
-        # Get session messages
-        messages = await self.storage.get_session_messages(
+        session: Dict[str, Any] = {
+            "id": session_model.session_id,
+            "user_id": session_model.user_id,
+            "project_path": session_model.project_path,
+            "created_at": session_model.created_at,
+            "updated_at": session_model.last_used,
+        }
+
+        # Get session messages (storage returns newest first)
+        records = await self.storage.messages.get_session_messages(
             session_id, limit=MAX_SESSION_LENGTH
         )
+        messages = self._flatten_messages(list(reversed(records)))
 
         # Export based on format
         if format == ExportFormat.MARKDOWN:
@@ -97,6 +109,31 @@ class SessionExporter:
             size_bytes=len(content.encode()),
             created_at=datetime.now(UTC),
         )
+
+    @staticmethod
+    def _flatten_messages(records: List[Any]) -> List[Dict[str, Any]]:
+        """Convert stored prompt/response records into role-tagged messages."""
+        messages: List[Dict[str, Any]] = []
+        for record in records:
+            base_id = record.message_id or 0
+            messages.append(
+                {
+                    "id": base_id,
+                    "role": "user",
+                    "content": record.prompt or "",
+                    "created_at": record.timestamp,
+                }
+            )
+            if record.response:
+                messages.append(
+                    {
+                        "id": base_id,
+                        "role": "assistant",
+                        "content": record.response,
+                        "created_at": record.timestamp,
+                    }
+                )
+        return messages
 
     async def _export_markdown(self, session: dict, messages: list) -> str:
         """Export session as Markdown.
@@ -176,7 +213,7 @@ class SessionExporter:
         Returns:
             HTML formatted content
         """
-        # Convert markdown content to HTML-safe format
+        # Convert markdown content to HTML (all text is escaped first)
         markdown_content = await self._export_markdown(session, messages)
         html_content = self._markdown_to_html(markdown_content)
 
@@ -185,8 +222,9 @@ class SessionExporter:
 <html lang="en">
 <head>
     <meta charset="UTF-8">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Claude Code Session - {session['id'][:8]}</title>
+    <title>Claude Code Session - {html.escape(str(session['id'])[:8], quote=True)}</title>
     <style>
         body {{
             font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
@@ -261,41 +299,76 @@ class SessionExporter:
         return template
 
     def _markdown_to_html(self, markdown: str) -> str:
-        """Convert markdown to HTML.
+        """Convert markdown to HTML safely.
 
-        Simple conversion for basic markdown elements.
+        All input text is HTML-escaped first, so the only markup in the output
+        is what this converter generates. Code spans/blocks and links are
+        stashed as placeholders so their content is escaped exactly once and
+        is not touched by later formatting rules.
 
         Args:
-            markdown: Markdown content
+            markdown: Markdown content (untrusted)
 
         Returns:
             HTML content
         """
-        html = markdown
+        # Placeholders use NUL delimiters; make sure input cannot forge them
+        text = html.escape(markdown.replace("\x00", ""), quote=True)
+        stash: List[str] = []
 
-        # Headers
-        html = html.replace("# ", "<h1>").replace("\n\n", "</h1>\n\n", 1)
-        html = html.replace("### ", "<h3>").replace("\n", "</h3>\n", 3)
+        def keep(fragment: str) -> str:
+            stash.append(fragment)
+            return f"\x00{len(stash) - 1}\x00"
 
-        # Bold
-        import re
+        # Fenced code blocks (content already escaped)
+        text = re.sub(
+            r"```[^\n`]*\n(.*?)```",
+            lambda m: keep(f"<pre><code>{m.group(1)}</code></pre>"),
+            text,
+            flags=re.DOTALL,
+        )
+        # Inline code
+        text = re.sub(
+            r"`([^`\n]+)`", lambda m: keep(f"<code>{m.group(1)}</code>"), text
+        )
 
-        html = re.sub(r"\*\*([^*]+)\*\*", r"<strong>\1</strong>", html)
+        # Links: only http(s)/mailto are linkified; others stay as plain text
+        def link(m: "re.Match[str]") -> str:
+            label, url = m.group(1), m.group(2)
+            raw = re.sub(r"[\x00-\x20\x7f]", "", html.unescape(url)).lower()
+            if raw.startswith(("http://", "https://", "mailto:")):
+                return keep(f'<a href="{url}" rel="noopener noreferrer">{label}</a>')
+            return m.group(0)
 
-        # Code blocks
-        html = re.sub(r"`([^`]+)`", r"<code>\1</code>", html)
+        text = re.sub(r"\[([^\]\n]+)\]\(([^)\s]+)\)", link, text)
 
-        # Line breaks and paragraphs
-        html = html.replace("\n\n", "</p>\n<p>")
-        html = f"<p>{html}</p>"
+        # Headers and horizontal rules (line based)
+        out_lines = []
+        for line in text.split("\n"):
+            header = re.match(r"^(#{1,6}) (.*)$", line)
+            if header:
+                level = len(header.group(1))
+                out_lines.append(f"<h{level}>{header.group(2)}</h{level}>")
+            elif line.strip() == "---":
+                out_lines.append("<hr>")
+            else:
+                out_lines.append(line)
+        text = "\n".join(out_lines)
 
-        # Clean up empty paragraphs
-        html = html.replace("<p></p>", "")
-        html = html.replace("<p><h", "<h")
-        html = html.replace("</h1></p>", "</h1>")
-        html = html.replace("</h3></p>", "</h3>")
+        # Bold / italic
+        text = re.sub(r"\*\*([^*\n]+)\*\*", r"<strong>\1</strong>", text)
 
-        # Horizontal rules
-        html = html.replace("<p>---</p>", "<hr>")
+        # Paragraphs: blocks separated by blank lines, block elements left bare
+        blocks = []
+        for block in re.split(r"\n{2,}", text):
+            block = block.strip("\n")
+            if not block:
+                continue
+            if re.match(r"^(<h[1-6]>|<hr>|\x00\d+\x00$)", block) and "\n" not in block:
+                blocks.append(block)
+            else:
+                blocks.append(f"<p>{block.replace(chr(10), '<br>' + chr(10))}</p>")
+        text = "\n".join(blocks)
 
-        return html
+        # Restore stashed fragments
+        return re.sub(r"\x00(\d+)\x00", lambda m: stash[int(m.group(1))], text)
