@@ -508,3 +508,42 @@ ANTHROPIC_API_KEY=sk-ant-api03-your-key-here
 - **Rotate tokens regularly** if using token-based auth
 - **Restrict `APPROVED_DIRECTORY`** to only necessary paths
 - **Monitor logs** for configuration errors and security events
+
+### Git subprocess hardening
+
+The built-in git integration (`/git`, classic mode) runs only `git status`,
+`diff`, `log` and a few other read-only subcommands, always as an argument
+array (no shell) with the working directory checked against
+`APPROVED_DIRECTORY`. Because git itself executes programs named in a
+repository's `.git/config` and `.gitattributes`, every invocation is hardened
+(`src/bot/features/git_integration.py`):
+
+| Vector | Neutralized by | Reference |
+|--------|----------------|-----------|
+| `core.fsmonitor` | `-c core.fsmonitor=false` | [git-config](https://git-scm.com/docs/git-config#Documentation/git-config.txt-corefsmonitor) |
+| Hooks (e.g. `post-index-change` fired when `status` refreshes the index) | `-c core.hooksPath=/dev/null`, `GIT_OPTIONAL_LOCKS=0` | [githooks](https://git-scm.com/docs/githooks), [git](https://git-scm.com/docs/git#Documentation/git.txt-codeGITOPTIONALLOCKScode) |
+| `diff.external`, `diff.<driver>.command`, `diff.<driver>.textconv` | `--no-ext-diff --no-textconv` on `diff`/`log`/`show` | [git-diff](https://git-scm.com/docs/git-diff) |
+| Clean/smudge/process filters (run by `status`/`diff` to compare content) | each `filter.<name>.*` found in the repo is blanked, `required=false` | [gitattributes](https://git-scm.com/docs/gitattributes#_filter) |
+| `gpg.program` / `log.showSignature` | `-c log.showSignature=false`, `--no-show-signature` | [git-log](https://git-scm.com/docs/git-log) |
+| `core.pager`, `pager.<cmd>` | `git --no-pager` | [git](https://git-scm.com/docs/git) |
+| Aliases | fixed built-in subcommand from an allow-list (built-ins cannot be shadowed by aliases) | [git-config](https://git-scm.com/docs/git-config#Documentation/git-config.txt-alias) |
+| Inherited `GIT_DIR`, `GIT_EXTERNAL_DIFF`, `GIT_PAGER`, `GIT_CONFIG_*` | minimal child environment (`PATH` only is inherited) | [git](https://git-scm.com/docs/git#_git_commits) |
+| System/global/user config | `GIT_CONFIG_NOSYSTEM=1`, `GIT_CONFIG_GLOBAL=/dev/null`, `HOME=/nonexistent` | [git-config](https://git-scm.com/docs/git-config#FILES) |
+
+| Submodule recursion (git runs inside submodules, using *their* config/filters) | `--ignore-submodules=all`, `-c submodule.recurse=false`, `-c diff.submodule=short`, `-c status.submoduleSummary=false` | [git-status](https://git-scm.com/docs/git-status), [git-config](https://git-scm.com/docs/git-config#Documentation/git-config.txt-submodulerecurse) |
+
+Trade-off: modified or new commits inside a submodule are not reported by
+`/git` status or diff. A repository's `core.worktree` can point outside the
+approved directory (information disclosure only, no execution); it is not
+overridden because that breaks legitimate submodule/linked-worktree layouts.
+
+Options that would re-enable these (`--ext-diff`, `--textconv`,
+`--show-signature`, `--paginate`, `--output`, `--submodule`,
+`--recurse-submodules`, `--ignore-submodules`) are rejected.
+
+Git version assumptions: `GIT_CONFIG_GLOBAL` requires git >= 2.32 (older
+versions fall back to the non-existent `HOME`), `GIT_OPTIONAL_LOCKS` >= 2.15,
+`--no-show-signature` >= 2.10. Tested with git 2.43.0. Because global config is
+ignored, git's `safe.directory` (honoured only from global/system config)
+cannot be used, so repositories owned by a different OS user are refused by git
+("dubious ownership"); run the bot as the repository owner.

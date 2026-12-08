@@ -1,12 +1,44 @@
-"""Git integration for safe repository operations."""
+"""Git integration for safe repository operations.
+
+Hardening (issue #11, finding F-10)
+-----------------------------------
+Repositories under ``APPROVED_DIRECTORY`` may be hostile (or edited by a
+prompt-injected Claude session), and git itself executes programs named in the
+repository's ``.git/config`` / ``.gitattributes``. Every invocation made by
+this module therefore goes through :meth:`GitIntegration._hardened_command` and
+:func:`build_git_env`, which neutralize those vectors while keeping the
+argument-array execution model (no shell is ever involved):
+
+* ``core.fsmonitor=false`` -- git-config ``core.fsmonitor``
+* ``core.hooksPath=/dev/null`` plus ``GIT_OPTIONAL_LOCKS=0`` -- hooks such as
+  ``post-index-change`` fire when ``git status`` refreshes the index (githooks)
+* ``--no-ext-diff`` / ``--no-textconv`` -- ``diff.external``,
+  ``diff.<driver>.command`` and ``diff.<driver>.textconv`` (git-diff)
+* ``--no-show-signature`` and ``log.showSignature=false`` -- ``gpg.program``
+* ``filter.<name>.{clean,smudge,process}`` found in the repository config are
+  blanked and ``filter.<name>.required=false`` (gitattributes: filter drivers
+  run when ``status``/``diff`` compare working-tree content)
+* ``--ignore-submodules=all`` and ``submodule.recurse=false`` -- status/diff
+  would otherwise run git inside submodules, whose own config/filters are not
+  covered by the filter overrides (submodule changes are therefore not shown)
+* ``--no-pager`` -- ``core.pager`` / ``pager.<cmd>``
+* a minimal child environment (no inherited ``GIT_DIR``, ``GIT_EXTERNAL_DIFF``,
+  ``GIT_PAGER``, ``GIT_CONFIG_*`` ...), system/global config disabled.
+
+Git-version assumptions: ``GIT_CONFIG_GLOBAL`` needs git >= 2.32 (older
+versions are covered by pointing ``HOME`` at a non-existent directory),
+``GIT_OPTIONAL_LOCKS`` >= 2.15, ``--no-show-signature`` >= 2.10. See
+docs/configuration.md ("Git subprocess hardening") for documentation links.
+"""
 
 import asyncio
 import logging
+import os
 import re
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import List, Optional, Set, Tuple
+from typing import Dict, List, Optional, Set, Tuple
 
 from src.config.settings import Settings
 from src.exceptions import SecurityError
@@ -16,6 +48,26 @@ logger = logging.getLogger(__name__)
 
 class GitError(Exception):
     """Git operation error."""
+
+
+def build_git_env() -> Dict[str, str]:
+    """Build a minimal, deterministic environment for git child processes.
+
+    Nothing is inherited from the bot's environment except ``PATH`` so that
+    ``GIT_DIR``, ``GIT_WORK_TREE``, ``GIT_EXTERNAL_DIFF``, ``GIT_PAGER``,
+    ``GIT_CONFIG_*`` and similar variables cannot redirect or arm git.
+    """
+    return {
+        "PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"),
+        # No user config: HOME covers git < 2.32, GIT_CONFIG_GLOBAL >= 2.32.
+        "HOME": "/nonexistent",
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_CONFIG_GLOBAL": os.devnull,
+        "GIT_ATTR_NOSYSTEM": "1",
+        "GIT_TERMINAL_PROMPT": "0",
+        "GIT_OPTIONAL_LOCKS": "0",
+        "LC_ALL": "C",
+    }
 
 
 @dataclass
@@ -74,7 +126,24 @@ class GitIntegration:
         r"--receive-pack",
         r"-c\s*core\.gitProxy",
         r"-c\s*core\.sshCommand",
+        # Options that re-enable what the wrapper turns off, or write files.
+        r"--ext-diff",
+        r"--textconv",
+        r"--show-signature",
+        r"--paginate",
+        r"--open-files-in-pager",
+        r"--output",
+        r"--submodule",
+        r"--recurse-submodules",
+        r"--ignore-submodules",
     ]
+
+    # Subcommands that accept diff options / signature options.
+    _DIFF_COMMANDS: Set[str] = {"diff", "log", "show"}
+    _SIGNATURE_COMMANDS: Set[str] = {"log", "show"}
+    _SUBMODULE_AWARE_COMMANDS: Set[str] = {"status", "diff", "log", "show"}
+
+    _FILTER_KEY_RE = re.compile(r"^filter\.(?P<name>.+)\.(clean|smudge|process)$")
 
     def __init__(self, settings: Settings):
         """Initialize git integration.
@@ -84,6 +153,85 @@ class GitIntegration:
         """
         self.settings = settings
         self.approved_dir = Path(settings.approved_directory)
+
+    def _hardened_command(
+        self, command: List[str], filter_overrides: Optional[List[str]] = None
+    ) -> List[str]:
+        """Return ``command`` with repository-controlled execution disabled.
+
+        ``command`` must already have passed the SAFE_COMMANDS check.
+        """
+        subcommand = command[1]
+        hardened = [
+            "git",
+            "--no-pager",
+            "-c",
+            "core.fsmonitor=false",
+            "-c",
+            "core.hooksPath=" + os.devnull,
+            "-c",
+            "log.showSignature=false",
+            "-c",
+            "submodule.recurse=false",
+            "-c",
+            "diff.submodule=short",
+            "-c",
+            "status.submoduleSummary=false",
+        ]
+        for override in filter_overrides or []:
+            hardened.extend(["-c", override])
+        hardened.append(subcommand)
+        if subcommand in self._SUBMODULE_AWARE_COMMANDS:
+            # Never run git (and its config/filters) inside a submodule.
+            hardened.append("--ignore-submodules=all")
+        if subcommand in self._DIFF_COMMANDS:
+            hardened.extend(["--no-ext-diff", "--no-textconv"])
+        if subcommand in self._SIGNATURE_COMMANDS:
+            hardened.append("--no-show-signature")
+        hardened.extend(command[2:])
+        return hardened
+
+    async def _filter_overrides(self, cwd: Path, env: Dict[str, str]) -> List[str]:
+        """Config overrides blanking every ``filter.<name>`` driver in the repo.
+
+        Clean/smudge/process filters are executed by ``git status``/``git diff``
+        to compare working-tree content, and there is no flag to disable them,
+        so each configured driver is neutralized by name. ``git config`` only
+        reads configuration and never executes anything.
+        """
+        process = await asyncio.create_subprocess_exec(
+            "git",
+            "config",
+            "--null",
+            "--get-regexp",
+            r"^filter\..*\.(clean|smudge|process)$",
+            cwd=cwd,
+            env=env,
+            stdin=asyncio.subprocess.DEVNULL,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.DEVNULL,
+        )
+        stdout, _ = await process.communicate()
+        names: List[str] = []
+        for entry in stdout.decode(errors="replace").split("\0"):
+            match = self._FILTER_KEY_RE.match(entry.split("\n", 1)[0])
+            if match and match.group("name") not in names:
+                names.append(match.group("name"))
+
+        overrides: List[str] = []
+        for name in names:
+            if "=" in name:
+                # ``-c key=value`` cannot express this key; fail closed.
+                raise SecurityError("Unsupported git filter name in repository")
+            overrides.extend(
+                [
+                    f"filter.{name}.clean=",
+                    f"filter.{name}.smudge=",
+                    f"filter.{name}.process=",
+                    f"filter.{name}.required=false",
+                ]
+            )
+        return overrides
 
     async def execute_git_command(
         self, command: List[str], cwd: Path
@@ -122,11 +270,15 @@ class GitIntegration:
         except Exception:
             raise SecurityError("Invalid repository path")
 
-        # Execute command
+        # Execute command (hardened argument array, sanitized environment)
         try:
+            env = build_git_env()
+            filter_overrides = await self._filter_overrides(cwd, env)
             process = await asyncio.create_subprocess_exec(
-                *command,
+                *self._hardened_command(command, filter_overrides),
                 cwd=cwd,
+                env=env,
+                stdin=asyncio.subprocess.DEVNULL,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
             )
@@ -140,6 +292,8 @@ class GitIntegration:
 
         except asyncio.TimeoutError:
             raise GitError("Git command timed out")
+        except SecurityError:
+            raise
         except Exception as e:
             logger.error(f"Git command error: {e}")
             raise GitError(f"Failed to execute git command: {e}")
@@ -169,7 +323,7 @@ class GitIntegration:
         deleted = []
         untracked = []
 
-        for line in status_out.strip().split("\n"):
+        for line in status_out.splitlines():
             if not line:
                 continue
 
@@ -238,7 +392,7 @@ class GitIntegration:
             file_path_obj = (repo_path / file_path).resolve()
             if not file_path_obj.is_relative_to(repo_path):
                 raise SecurityError("File path outside repository")
-            command.append(file_path)
+            command.extend(["--", file_path])
 
         diff_out, _ = await self.execute_git_command(command, repo_path)
 
