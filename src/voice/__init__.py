@@ -3,14 +3,25 @@
 Transcription and speech are separate so each provider can be chosen on its own.
 """
 
-from .base import Transcriber, Transcript, TranscriptionError
-from .factory import create_transcriber
+from .base import (
+    SpeechError,
+    Synthesizer,
+    Transcriber,
+    Transcript,
+    TranscriptionError,
+)
+from .factory import create_synthesizer, create_transcriber
 from .marker import voice_marker
+from .mp3 import mp3_duration
 
 __all__ = [
+    "SpeechError",
+    "Synthesizer",
     "Transcriber",
     "Transcript",
     "TranscriptionError",
+    "create_synthesizer",
     "create_transcriber",
+    "mp3_duration",
     "voice_marker",
 ]

@@ -21,6 +21,22 @@ class TranscriptionError(Exception):
     """
 
 
+class SpeechError(Exception):
+    """A text yielded no audio.
+
+    The reason is written to the log, so it must never carry the text, key or
+    provider response body.
+    """
+
+
+class Synthesizer(Protocol):
+    """Speaks a text."""
+
+    async def synthesize(self, text: str) -> bytes:
+        """Return MP3 audio, or raise SpeechError."""
+        ...
+
+
 class Transcriber(Protocol):
     """Turns a Telegram voice note (OGG/Opus) into text."""
 

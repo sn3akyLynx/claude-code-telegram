@@ -18,6 +18,8 @@ DEFAULT_MAX_SESSIONS_PER_USER = 5
 
 # Voice
 DEFAULT_VOICE_TRANSCRIPTION_MODEL = "elevenlabs/scribe-v2"
+DEFAULT_VOICE_SPEECH_MODEL = "elevenlabs/eleven-v4-turbo"
+DEFAULT_VOICE_SPEECH_VOICE = "george"
 DEFAULT_VOICE_EXPECTED_LANGUAGES = ["Norwegian", "English"]
 # Wording decided in ent_f36670635fdd462795d67e1d2adb7952; do not paraphrase.
 DEFAULT_VOICE_INSTRUCTION = (

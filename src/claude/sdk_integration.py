@@ -283,8 +283,10 @@ class ClaudeSDKManager:
             tools_used: List[Dict[str, Any]] = []
             claude_session_id = None
             result_content = None
+            error_type: Optional[str] = None
             for message in messages:
                 if isinstance(message, ResultMessage):
+                    error_type = self._result_error_type(message)
                     cost = getattr(message, "total_cost_usd", 0.0) or 0.0
                     claude_session_id = getattr(message, "session_id", None)
                     result_content = getattr(message, "result", None)
@@ -337,6 +339,8 @@ class ClaudeSDKManager:
                     ]
                 ),
                 tools_used=tools_used,
+                is_error=error_type is not None,
+                error_type=error_type,
             )
 
         except asyncio.TimeoutError:
@@ -423,6 +427,23 @@ class ClaudeSDKManager:
                     error_type=type(e).__name__,
                 )
                 raise ClaudeProcessError(f"Unexpected error: {str(e)}")
+
+    @staticmethod
+    def _result_error_type(message: ResultMessage) -> Optional[str]:
+        """Name the error a run ended with, or None if it succeeded.
+
+        Such as error_max_turns. An API failure has subtype "success" and only
+        is_error set, with the error text as the result.
+        """
+        subtype = str(message.subtype)
+        if subtype.startswith("error"):
+            error_type = subtype
+        elif message.is_error:
+            error_type = "api_error"
+        else:
+            return None
+        logger.warning("Claude run ended with an error", error_type=error_type)
+        return error_type
 
     async def _handle_stream_message(
         self, message: Message, stream_callback: Callable[[StreamUpdate], None]

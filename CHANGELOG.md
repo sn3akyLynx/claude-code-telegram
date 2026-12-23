@@ -8,12 +8,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **Voice notes** (agentic mode): a Telegram voice note is transcribed through
+  OpenRouter, shown, and answered by Claude in text and then as a voice message.
+  Needs `OPENROUTER_API_KEY`. Settings: `VOICE_TRANSCRIPTION_MODEL`,
+  `VOICE_SPEECH_MODEL`, `VOICE_SPEECH_VOICE`, `VOICE_EXPECTED_LANGUAGES`,
+  `VOICE_INSTRUCTION`, and `ENABLE_VOICE_REPLIES` to answer in text only.
+  Agentic sessions' system prompt now describes voice notes. Recognised secrets
+  are removed from the audio.
 - **Version Management & Distribution**:
   - Single source of truth: version read from `pyproject.toml` via `importlib.metadata`
   - GitHub Release workflow triggered by `v*` tags -- runs tests, creates Release
   - Rolling `latest` git tag updated on each stable release for `pip install git+...@latest`
   - Makefile targets: `bump-patch`, `bump-minor`, `bump-major`, `release`, `version`
   - Pre-release support (`-rc`, `-beta`, `-alpha` tags)
+
+### Fixed
+- A run that the Claude SDK ends with an error, such as reaching the turn limit,
+  is now recorded as an error instead of as a successful answer. What the chat
+  shows is unchanged.
+- In a project topic, the typing indicator during a Claude run now appears in
+  that topic.
+- Secret redaction in tool progress messages no longer matches inside ordinary
+  words (`task-...`) or across the text of a plain URL, and now covers Telegram
+  bot tokens, JWTs, private keys and quoted password or token assignments.
 
 ### Previously Added
 - **Agentic Mode** (default interaction model):

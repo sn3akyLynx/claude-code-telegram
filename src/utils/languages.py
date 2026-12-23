@@ -70,6 +70,12 @@ _NAMES: Dict[str, str] = {
     for name, *aliases in (line.split() for line in _LANGUAGES.strip().splitlines())
     for alias in (name.lower(), *aliases)
 }
+# Names of more than one word, which the table above cannot hold.
+_NAMES.update(
+    dict.fromkeys(
+        ("norwegian bokmål", "norwegian bokmal", "norwegian nynorsk"), "Norwegian"
+    )
+)
 
 
 def language_name(value: Optional[str]) -> Optional[str]:

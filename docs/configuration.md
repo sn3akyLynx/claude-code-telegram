@@ -252,6 +252,13 @@ OPENROUTER_API_KEY=
 # Speech-to-text model (OpenRouter model id)
 VOICE_TRANSCRIPTION_MODEL=elevenlabs/scribe-v2
 
+# Answer voice notes with a voice message as well as text
+ENABLE_VOICE_REPLIES=true
+
+# Text-to-speech model (OpenRouter model id, must support MP3) and its voice
+VOICE_SPEECH_MODEL=elevenlabs/eleven-v4-turbo
+VOICE_SPEECH_VOICE=george
+
 # Languages the voice marker may name: English names or ISO 639 codes.
 # An unknown value stops startup.
 VOICE_EXPECTED_LANGUAGES=Norwegian,English
@@ -261,20 +268,33 @@ VOICE_EXPECTED_LANGUAGES=Norwegian,English
 ```
 
 A Telegram voice note (also a forwarded one) is transcribed through OpenRouter,
-the transcript is shown, and Claude answers in text in the same session as typed
-messages. Audio file attachments, video notes and edited messages are ignored,
+the transcript is shown, and Claude answers in the same session as typed
+messages: first in text, then with the same answer as a voice message. Typed
+messages, webhooks and scheduled jobs are never spoken, nor are errors and
+notices from the bot, including a run that ends with an error such as the turn
+limit. Audio file attachments, video notes and edited messages are ignored,
 and classic mode has no voice support.
 
 - **What Claude is told.** Every agentic session's system prompt carries the
   voice instruction from its first turn, and each voice prompt starts with a
-  marker such as `[Voice note in Norwegian]`. A language that is missing or not
-  in `VOICE_EXPECTED_LANGUAGES` is left out. Sessions that are already open pick
+  marker such as `[Voice note in Norwegian, reply read aloud]`. A language that
+  is missing or not in `VOICE_EXPECTED_LANGUAGES` is left out, and so is "reply
+  read aloud" when `ENABLE_VOICE_REPLIES=false`. Sessions that are already open pick
   up a changed instruction after `/new` or compaction.
 - **Limits.** Telegram lets a bot download 20 MB, and OpenRouter gives a
   provider about 60 seconds. A note that fails, for those or any other reason,
   gets a short reply and is not retried.
+- **Spoken replies.** The whole answer is spoken, however long; the only change
+  is that recognised keys, tokens and passwords are cut out of the audio (the
+  text keeps them). A password written in ordinary prose is not recognised. The
+  bot waits up to a minute plus 60 s per 1,000 characters (at most 15 minutes)
+  for the audio, and the OpenRouter model's own length limit applies. If the
+  audio cannot be made or sent, one line says so; Telegram privacy settings
+  that block voice messages are named. While one reply is being spoken, later
+  messages wait.
 - **Privacy and spending** are controlled in the OpenRouter account and key; the
-  bot sends no provider preferences. Audio is held in memory only.
+  bot sends no provider preferences. Audio is held in memory only; the reply
+  text is sent to the text-to-speech provider.
 - **Secrets.** `OPENROUTER_API_KEY` is removed from the environment of Claude
   and its tools, including MCP servers. To keep the Telegram bot token out of
   the logs, `httpx` request logging is off, also with `--debug`.
