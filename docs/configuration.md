@@ -110,8 +110,8 @@ around lines 851-860 in 0.2.190); `options.env` can add or override keys but
 cannot remove inherited ones. The bot therefore removes its own secrets from
 `os.environ` when `ClaudeSDKManager` is created and again before every
 command (`src/security/env_isolation.py`): `TELEGRAM_BOT_TOKEN`,
-`WEBHOOK_SECRET_TOKEN`, `GITHUB_WEBHOOK_SECRET`, `WEBHOOK_API_SECRET` and
-`AUTH_TOKEN_SECRET`. The list is derived from the secret-bearing `Settings`
+`WEBHOOK_SECRET_TOKEN`, `GITHUB_WEBHOOK_SECRET`, `WEBHOOK_API_SECRET`,
+`AUTH_TOKEN_SECRET` and `OPENROUTER_API_KEY`. The list is derived from the secret-bearing `Settings`
 fields (a test fails if a new one is added without being covered). Settings
 values are unaffected because they are already loaded. `ANTHROPIC_*`,
 `CLAUDE_*`, Bedrock/Vertex/AWS/Google variables and `~/.claude` credentials
@@ -242,6 +242,42 @@ ENABLE_FILE_UPLOADS=true
 # Enable quick action buttons (classic mode)
 ENABLE_QUICK_ACTIONS=true
 ```
+
+#### Voice Notes (agentic mode)
+
+```bash
+# OpenRouter API key. Without it, a voice note gets a "not set up" reply.
+OPENROUTER_API_KEY=
+
+# Speech-to-text model (OpenRouter model id)
+VOICE_TRANSCRIPTION_MODEL=elevenlabs/scribe-v2
+
+# Languages the voice marker may name: English names or ISO 639 codes.
+# An unknown value stops startup.
+VOICE_EXPECTED_LANGUAGES=Norwegian,English
+
+# Replaces the default text about voice notes in the system prompt
+# VOICE_INSTRUCTION="..."
+```
+
+A Telegram voice note (also a forwarded one) is transcribed through OpenRouter,
+the transcript is shown, and Claude answers in text in the same session as typed
+messages. Audio file attachments, video notes and edited messages are ignored,
+and classic mode has no voice support.
+
+- **What Claude is told.** Every agentic session's system prompt carries the
+  voice instruction from its first turn, and each voice prompt starts with a
+  marker such as `[Voice note in Norwegian]`. A language that is missing or not
+  in `VOICE_EXPECTED_LANGUAGES` is left out. Sessions that are already open pick
+  up a changed instruction after `/new` or compaction.
+- **Limits.** Telegram lets a bot download 20 MB, and OpenRouter gives a
+  provider about 60 seconds. A note that fails, for those or any other reason,
+  gets a short reply and is not retried.
+- **Privacy and spending** are controlled in the OpenRouter account and key; the
+  bot sends no provider preferences. Audio is held in memory only.
+- **Secrets.** `OPENROUTER_API_KEY` is removed from the environment of Claude
+  and its tools, including MCP servers. To keep the Telegram bot token out of
+  the logs, `httpx` request logging is off, also with `--debug`.
 
 #### Agentic Platform
 
@@ -466,6 +502,7 @@ The configuration system performs extensive validation:
 ### Value Validation
 
 - `LOG_LEVEL` must be one of: DEBUG, INFO, WARNING, ERROR, CRITICAL
+- `VOICE_EXPECTED_LANGUAGES` must name known languages
 - Numeric values must be positive where appropriate
 - User IDs in `ALLOWED_USERS` must be valid integers
 

@@ -12,7 +12,15 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
 import structlog
-from telegram import BotCommand, InlineKeyboardButton, InlineKeyboardMarkup, Update
+from telegram import (
+    BotCommand,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    Message,
+    Update,
+)
+from telegram.constants import ChatAction, FileSizeLimit
+from telegram.error import BadRequest
 from telegram.ext import (
     Application,
     CallbackQueryHandler,
@@ -26,9 +34,18 @@ from ..claude.exceptions import ClaudeToolValidationError
 from ..claude.sdk_integration import StreamUpdate
 from ..config.settings import Settings
 from ..projects import PrivateTopicsUnavailableError
+from ..utils.constants import SAFE_MESSAGE_LENGTH
+from ..voice import Transcriber, Transcript, TranscriptionError, voice_marker
 from .utils.html_format import escape_html
 
 logger = structlog.get_logger()
+
+VOICE_NOT_SET_UP_TEXT = (
+    "Voice messages are not set up on this bot. Please type your message instead."
+)
+VOICE_FAILED_TEXT = (
+    "I couldn't transcribe that voice message. Please try again or type it."
+)
 
 # Patterns that look like secrets/credentials in CLI arguments
 _SECRET_PATTERNS: List[re.Pattern[str]] = [
@@ -281,7 +298,7 @@ class MessageOrchestrator:
             self._register_classic_handlers(app)
 
     def _register_agentic_handlers(self, app: Application) -> None:
-        """Register agentic handlers: commands + text/file/photo."""
+        """Register agentic handlers: commands + text/file/photo/voice."""
         from .handlers import command
 
         # Commands
@@ -318,6 +335,16 @@ class MessageOrchestrator:
         # Photo uploads -> Claude
         app.add_handler(
             MessageHandler(filters.PHOTO, self._inject_deps(self.agentic_photo)),
+            group=10,
+        )
+
+        # Voice notes -> transcript -> Claude. New messages only: an edit
+        # must not run again.
+        app.add_handler(
+            MessageHandler(
+                filters.VOICE & filters.UpdateType.MESSAGE,
+                self._inject_deps(self.agentic_voice),
+            ),
             group=10,
         )
 
@@ -702,6 +729,133 @@ class MessageOrchestrator:
 
         await self.run_agentic_turn(update, context, message_text)
 
+    async def agentic_voice(
+        self, update: Update, context: ContextTypes.DEFAULT_TYPE
+    ) -> None:
+        """Voice note -> visible transcript -> the same turn as typed text."""
+        assert update.effective_user is not None  # message handlers have one
+        assert update.message is not None and update.message.voice is not None
+        user_id = update.effective_user.id
+        message = update.message
+
+        logger.info(
+            "Agentic voice message",
+            user_id=user_id,
+            file_size=update.message.voice.file_size,
+        )
+
+        transcriber: Optional[Transcriber] = context.bot_data.get("transcriber")
+        if transcriber is None:
+            await message.reply_text(
+                VOICE_NOT_SET_UP_TEXT, reply_to_message_id=message.message_id
+            )
+            return
+
+        # Checked here, not in the turn: a refused note must cost nothing.
+        if not await self._within_rate_limit(update, context):
+            return
+
+        try:
+            transcript = await self._transcribe_voice(message, transcriber)
+        except TranscriptionError as e:
+            logger.warning("Voice transcription failed", user_id=user_id, reason=str(e))
+            await message.reply_text(
+                VOICE_FAILED_TEXT, reply_to_message_id=message.message_id
+            )
+            audit_logger = context.bot_data.get("audit_logger")
+            if audit_logger:
+                await audit_logger.log_command(
+                    user_id=user_id, command="voice_message", args=[], success=False
+                )
+            return
+
+        heard = f"🎤 Heard: {transcript.text}"
+        for start in range(0, len(heard), SAFE_MESSAGE_LENGTH):
+            await message.reply_text(
+                heard[start : start + SAFE_MESSAGE_LENGTH],
+                reply_to_message_id=message.message_id if start == 0 else None,
+            )
+
+        # Nothing is read aloud until spoken replies exist (#32).
+        marker = voice_marker(
+            transcript.language,
+            self.settings.voice_expected_languages or [],
+            read_aloud=False,
+        )
+        prompt = f"{marker}\n{transcript.text}"
+        if message.caption:
+            prompt += f"\n\nCaption: {message.caption}"
+
+        await self.run_agentic_turn(
+            update,
+            context,
+            prompt,
+            audit_command="voice_message",
+            rate_limit_checked=True,
+        )
+
+    async def _transcribe_voice(
+        self, message: Message, transcriber: Transcriber
+    ) -> Transcript:
+        """Download and transcribe a voice note, showing activity meanwhile.
+
+        The audio is only held in memory. Every failure is raised as a
+        TranscriptionError: the download URL contains the bot token, so no
+        error text from Telegram or a provider is passed on.
+        """
+        voice = message.voice
+        assert voice is not None
+
+        async def _typing() -> None:
+            try:
+                # Unlike chat.send_action, this lands in the right topic.
+                await message.reply_chat_action(ChatAction.TYPING)
+            except Exception:
+                pass
+
+        async def _keep_typing() -> None:
+            while True:
+                await asyncio.sleep(4)
+                await _typing()
+
+        if voice.file_size and voice.file_size > FileSizeLimit.FILESIZE_DOWNLOAD:
+            raise TranscriptionError("voice note exceeds the download limit")
+
+        await _typing()
+        heartbeat = asyncio.create_task(_keep_typing())
+        try:
+            file = await voice.get_file()
+            audio = bytes(await file.download_as_bytearray())
+            return await transcriber.transcribe(audio)
+        except TranscriptionError:
+            raise
+        except BadRequest as e:
+            reason = (
+                "voice note exceeds the download limit"
+                if "file is too big" in e.message.lower()
+                else "Telegram refused the download"
+            )
+            raise TranscriptionError(reason) from None
+        except Exception as e:
+            raise TranscriptionError(f"failed: {type(e).__name__}") from None
+        finally:
+            heartbeat.cancel()
+
+    async def _within_rate_limit(
+        self, update: Update, context: ContextTypes.DEFAULT_TYPE
+    ) -> bool:
+        """Charge one turn to the user's limits; tell them if it is refused."""
+        assert update.effective_user is not None and update.message is not None
+        rate_limiter = context.bot_data.get("rate_limiter")
+        if rate_limiter:
+            allowed, limit_message = await rate_limiter.check_rate_limit(
+                update.effective_user.id, 0.001
+            )
+            if not allowed:
+                await update.message.reply_text(f"⏱️ {limit_message}")
+                return False
+        return True
+
     async def run_agentic_turn(
         self,
         update: Update,
@@ -709,22 +863,22 @@ class MessageOrchestrator:
         prompt: str,
         *,
         audit_command: str = "text_message",
+        rate_limit_checked: bool = False,
     ) -> Optional[str]:
         """Run one Claude turn for a message: reply to it and record it.
 
         Returns Claude's unformatted answer, or None when the turn produced
-        none; the user has then already been told why.
+        none; the user has then already been told why. A caller that already
+        charged the rate limit, before doing paid work, sets
+        ``rate_limit_checked``.
         """
         assert update.effective_user is not None  # message handlers have one
         user_id = update.effective_user.id
 
-        # Rate limit check
-        rate_limiter = context.bot_data.get("rate_limiter")
-        if rate_limiter:
-            allowed, limit_message = await rate_limiter.check_rate_limit(user_id, 0.001)
-            if not allowed:
-                await update.message.reply_text(f"⏱️ {limit_message}")
-                return None
+        if not rate_limit_checked and not await self._within_rate_limit(
+            update, context
+        ):
+            return None
 
         chat = update.message.chat
         await chat.send_action("typing")

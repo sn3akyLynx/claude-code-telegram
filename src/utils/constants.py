@@ -16,6 +16,24 @@ DEFAULT_RATE_LIMIT_BURST = 20
 DEFAULT_SESSION_TIMEOUT_HOURS = 24
 DEFAULT_MAX_SESSIONS_PER_USER = 5
 
+# Voice
+DEFAULT_VOICE_TRANSCRIPTION_MODEL = "elevenlabs/scribe-v2"
+DEFAULT_VOICE_EXPECTED_LANGUAGES = ["Norwegian", "English"]
+# Wording decided in ent_f36670635fdd462795d67e1d2adb7952; do not paraphrase.
+DEFAULT_VOICE_INSTRUCTION = (
+    "Telegram chat. Voice notes arrive transcribed, marked e.g. "
+    "[Voice note in Norwegian, reply read aloud]. "
+    "Reply in spoken language unless asked otherwise.\n"
+    'After first "read aloud" marker, all replies, typed turns included: '
+    "short, direct, conversational, no embellishment; max 1 question; "
+    "no code blocks, tables, headings, long lists, verbatim IDs, hashes, "
+    "paths, URLs. Never include keys, tokens or passwords. "
+    "Whole reply is spoken as written. "
+    "Text only: bot makes audio, don't create it with tools.\n"
+    "If user asks for reader style: use it for rest of session, "
+    'ignore later "read aloud" markers.'
+)
+
 # Message limits
 TELEGRAM_MAX_MESSAGE_LENGTH = 4096
 SAFE_MESSAGE_LENGTH = 4000  # Leave room for formatting

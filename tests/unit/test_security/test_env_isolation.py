@@ -18,6 +18,7 @@ BOT_SECRETS = {
     "GITHUB_WEBHOOK_SECRET": "gh-secret-value",
     "WEBHOOK_API_SECRET": "api-secret-value",
     "AUTH_TOKEN_SECRET": "auth-secret-value",
+    "OPENROUTER_API_KEY": "openrouter-key-value",
 }
 ANTHROPIC_AND_SYSTEM = {
     "ANTHROPIC_API_KEY": "sk-ant-keep",

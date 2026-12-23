@@ -183,6 +183,14 @@ class ClaudeSDKManager:
         try:
             # Build Claude Agent options
             cli_path = find_claude_cli(self.config.claude_cli_path)
+            system_prompt = (
+                f"All file operations must stay within {working_directory}. "
+                "Use relative paths."
+            )
+            # In every agentic session from its first turn: a resumed session
+            # keeps its original system prompt, so adding it later has no effect.
+            if self.config.agentic_mode:
+                system_prompt += f"\n\n{self.config.voice_instruction}"
             options = ClaudeAgentOptions(
                 max_turns=self.config.claude_max_turns,
                 cwd=str(working_directory),
@@ -194,10 +202,7 @@ class ClaudeSDKManager:
                     "autoAllowBashIfSandboxed": True,
                     "excludedCommands": self.config.sandbox_excluded_commands or [],
                 },
-                system_prompt=(
-                    f"All file operations must stay within {working_directory}. "
-                    "Use relative paths."
-                ),
+                system_prompt=system_prompt,
             )
 
             if self.config.tool_validation_mode == "enforce":

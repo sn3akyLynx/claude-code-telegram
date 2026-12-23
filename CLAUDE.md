@@ -43,6 +43,11 @@ Telegram message -> Security middleware (group -3) -> Auth middleware (group -2)
 -> Response parsed -> Stored in SQLite -> Sent back to Telegram
 ```
 
+Voice notes (new messages only) go to `agentic_voice()`: download, transcribe
+(`src/voice/`), show the transcript, then the same `run_agentic_turn()` as typed
+text. Never log the transcript, provider response bodies or Telegram file URLs
+(they contain the bot token).
+
 **External triggers** (webhooks, scheduler):
 
 ```
@@ -71,6 +76,7 @@ context.bot_data["security_validator"]
 - `src/bot/middleware/` -- Auth, rate limit, security input validation
 - `src/bot/features/` -- Git integration, file handling, quick actions, session export
 - `src/bot/orchestrator.py` -- MessageOrchestrator: routes to agentic or classic handlers, project-topic routing
+- `src/voice/` -- Voice providers behind small interfaces (OpenRouter speech-to-text) and the voice prompt marker
 - `src/claude/` -- Claude integration facade, SDK/CLI managers, session management, tool monitoring
 - `src/projects/` -- Multi-project support: `registry.py` (YAML project config), `thread_manager.py` (Telegram topic sync/routing)
 - `src/storage/` -- SQLite via aiosqlite, repository pattern (users, sessions, messages, tool_usage, audit_log, cost_tracking, project_threads)
@@ -99,6 +105,8 @@ Agentic platform settings: `AGENTIC_MODE` (default true), `ENABLE_API_SERVER`, `
 Security relaxation (trusted environments only): `DISABLE_SECURITY_PATTERNS` (default false), `DISABLE_TOOL_VALIDATION` (default false).
 
 Multi-project topics: `ENABLE_PROJECT_THREADS` (default false), `PROJECT_THREADS_MODE` (`private`|`group`), `PROJECT_THREADS_CHAT_ID` (required for group mode), `PROJECTS_CONFIG_PATH` (path to YAML project registry). See `config/projects.example.yaml`.
+
+Voice notes (agentic mode): `OPENROUTER_API_KEY` (unset = not set up), `VOICE_TRANSCRIPTION_MODEL` (default `elevenlabs/scribe-v2`), `VOICE_EXPECTED_LANGUAGES` (default `Norwegian,English`), `VOICE_INSTRUCTION` (overrides the voice text appended to every agentic system prompt).
 
 Output verbosity: `VERBOSE_LEVEL` (default 1, range 0-2). Controls how much of Claude's background activity is shown to the user in real-time. 0 = quiet (only final response, typing indicator still active), 1 = normal (tool names + reasoning snippets shown during execution), 2 = detailed (tool names with input summaries + longer reasoning text). Users can override per-session via `/verbose 0|1|2`. A persistent typing indicator is refreshed every ~2 seconds at all levels.
 
