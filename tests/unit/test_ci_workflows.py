@@ -46,9 +46,14 @@ def test_ci_uses_the_lockfile_compatible_poetry_version() -> None:
         assert f'version: "{lock_version.group(1)}"' in workflow
 
 
-def test_ci_runs_for_the_security_review_branch() -> None:
+def test_ci_runs_for_the_integration_and_review_branches() -> None:
     ci = (WORKFLOWS / "ci.yml").read_text(encoding="utf-8")
-    assert ci.count("branches: [main, security/v1.3.0-review]") == 2
+    # BaseLoader keeps the "on" key a string instead of the boolean True
+    triggers = yaml.load(ci, Loader=yaml.BaseLoader)["on"]
+    assert triggers == {
+        "push": {"branches": ["main", "security/v1.3.0-review", "development"]},
+        "pull_request": {"branches": ["main", "security/v1.3.0-review"]},
+    }
 
 
 def test_workflow_tokens_are_least_privilege() -> None:
