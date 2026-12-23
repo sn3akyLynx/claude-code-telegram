@@ -27,7 +27,11 @@ from src.utils.constants import (
     DEFAULT_RATE_LIMIT_REQUESTS,
     DEFAULT_RATE_LIMIT_WINDOW,
     DEFAULT_SESSION_TIMEOUT_HOURS,
+    DEFAULT_VOICE_EXPECTED_LANGUAGES,
+    DEFAULT_VOICE_INSTRUCTION,
+    DEFAULT_VOICE_TRANSCRIPTION_MODEL,
 )
+from src.utils.languages import language_name
 
 
 class Settings(BaseSettings):
@@ -190,6 +194,23 @@ class Settings(BaseSettings):
         le=2,
     )
 
+    # Voice (agentic mode)
+    openrouter_api_key: Optional[SecretStr] = Field(
+        None, description="OpenRouter API key; voice notes need it"
+    )
+    voice_transcription_model: str = Field(
+        DEFAULT_VOICE_TRANSCRIPTION_MODEL,
+        description="OpenRouter speech-to-text model for voice notes",
+    )
+    voice_expected_languages: Optional[List[str]] = Field(
+        default=list(DEFAULT_VOICE_EXPECTED_LANGUAGES),
+        description="Languages the voice marker may name",
+    )
+    voice_instruction: str = Field(
+        DEFAULT_VOICE_INSTRUCTION,
+        description="Text about voice notes added to the agentic system prompt",
+    )
+
     # Monitoring
     log_level: str = Field("INFO", description="Logging level")
     enable_telemetry: bool = Field(False, description="Enable anonymous telemetry")
@@ -243,7 +264,12 @@ class Settings(BaseSettings):
     )
 
     model_config = SettingsConfigDict(
-        env_file=".env", env_file_encoding="utf-8", case_sensitive=False, extra="ignore"
+        env_file=".env",
+        env_file_encoding="utf-8",
+        case_sensitive=False,
+        extra="ignore",
+        # Startup errors are logged, and inputs include secrets.
+        hide_input_in_errors=True,
     )
 
     @field_validator("tool_validation_mode", mode="before")
@@ -277,6 +303,32 @@ class Settings(BaseSettings):
         if isinstance(v, list):
             return [str(tool) for tool in v]
         return v  # type: ignore[no-any-return]
+
+    @field_validator("voice_expected_languages", mode="before")
+    @classmethod
+    def parse_voice_expected_languages(cls, v: Any) -> List[str]:
+        """Parse comma-separated language names or codes into English names."""
+        items = v.split(",") if isinstance(v, str) else v or []
+        items = [str(item).strip() for item in items if str(item).strip()]
+        names = []
+        for item in items or DEFAULT_VOICE_EXPECTED_LANGUAGES:
+            name = language_name(item)
+            if name is None:
+                raise ValueError(
+                    f"VOICE_EXPECTED_LANGUAGES: unknown language {item!r}; "
+                    "use comma-separated English names or ISO 639 codes, "
+                    "such as Norwegian,English"
+                )
+            names.append(name)
+        return names
+
+    @field_validator("voice_transcription_model", "voice_instruction", mode="before")
+    @classmethod
+    def default_blank_voice_text(cls, v: Any, info: Any) -> Any:
+        """Treat a blank value as unset."""
+        if v is None or (isinstance(v, str) and not v.strip()):
+            return cls.model_fields[info.field_name].default
+        return v
 
     @field_validator("approved_directory")
     @classmethod
@@ -481,6 +533,13 @@ class Settings(BaseSettings):
         """Get the Telegram webhook delivery secret as a string."""
         if self.webhook_secret_token:
             return self.webhook_secret_token.get_secret_value()
+        return None
+
+    @property
+    def openrouter_api_key_str(self) -> Optional[str]:
+        """Get the OpenRouter API key as string; None when blank."""
+        if self.openrouter_api_key:
+            return self.openrouter_api_key.get_secret_value().strip() or None
         return None
 
     @property

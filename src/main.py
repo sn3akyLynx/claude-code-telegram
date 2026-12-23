@@ -39,6 +39,20 @@ from src.security.rate_limiter import RateLimiter
 from src.security.validators import SecurityValidator
 from src.storage.facade import Storage
 from src.storage.session_storage import SQLiteSessionStorage
+from src.voice import create_transcriber
+
+
+def quiet_library_loggers() -> None:
+    """Stop libraries logging secrets and message content.
+
+    httpx logs each request URL, and Telegram URLs contain the bot token. Below
+    INFO, python-telegram-bot logs that token and message texts, and aiosqlite
+    logs query parameters.
+    """
+    for name in ("httpx", "httpcore"):
+        logging.getLogger(name).setLevel(logging.WARNING)
+    for name in ("telegram", "aiosqlite"):
+        logging.getLogger(name).setLevel(logging.INFO)
 
 
 def setup_logging(debug: bool = False) -> None:
@@ -51,6 +65,7 @@ def setup_logging(debug: bool = False) -> None:
         format="%(message)s",
         stream=sys.stdout,
     )
+    quiet_library_loggers()
 
     # Configure structlog
     structlog.configure(
@@ -177,6 +192,7 @@ async def create_application(config: Settings) -> Dict[str, Any]:
         "audit_logger": audit_logger,
         "claude_integration": claude_integration,
         "storage": storage,
+        "transcriber": create_transcriber(config),
         "event_bus": event_bus,
         "project_registry": None,
         "project_threads_manager": None,

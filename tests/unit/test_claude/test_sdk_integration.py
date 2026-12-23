@@ -690,3 +690,53 @@ class TestSessionIdFallback:
 
         # Should fall back to the input session_id
         assert response.session_id == "input-session-id"
+
+
+# The wording decided in ent_f36670635fdd462795d67e1d2adb7952.
+VOICE_INSTRUCTION = (
+    "Telegram chat. Voice notes arrive transcribed, marked e.g. "
+    "[Voice note in Norwegian, reply read aloud]. Reply in spoken language "
+    "unless asked otherwise.\n"
+    'After first "read aloud" marker, all replies, typed turns included: short, '
+    "direct, conversational, no embellishment; max 1 question; no code blocks, "
+    "tables, headings, long lists, verbatim IDs, hashes, paths, URLs. Never "
+    "include keys, tokens or passwords. Whole reply is spoken as written. Text "
+    "only: bot makes audio, don't create it with tools.\n"
+    'If user asks for reader style: use it for rest of session, ignore later "read '
+    'aloud" markers.'
+)
+
+
+@pytest.mark.parametrize(
+    "settings, voice_part",
+    [
+        ({}, "\n\n" + VOICE_INSTRUCTION),
+        ({"voice_instruction": "Be brief."}, "\n\nBe brief."),
+        ({"voice_instruction": "  "}, "\n\n" + VOICE_INSTRUCTION),
+        ({"agentic_mode": False}, ""),
+    ],
+    ids=["default", "override", "blank-override", "classic-unchanged"],
+)
+async def test_system_prompt_voice_instruction(tmp_path, settings, voice_part):
+    config = Settings(
+        telegram_bot_token="test:token",
+        telegram_bot_username="testbot",
+        approved_directory=tmp_path,
+        **settings,
+    )
+    captured_options = []
+    mock_factory = _mock_client_factory(
+        _make_assistant_message("Test response"),
+        _make_result_message(total_cost_usd=0.01),
+        capture_options=captured_options,
+    )
+
+    with patch("src.claude.sdk_integration.ClaudeSDKClient", side_effect=mock_factory):
+        await ClaudeSDKManager(config).execute_command(
+            prompt="Test prompt", working_directory=tmp_path
+        )
+
+    assert captured_options[0].system_prompt == (
+        f"All file operations must stay within {tmp_path}. Use relative paths."
+        + voice_part
+    )
