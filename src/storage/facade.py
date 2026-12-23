@@ -26,6 +26,7 @@ from .repositories import (
     SessionRepository,
     ToolUsageRepository,
     UserRepository,
+    VoicePreferenceRepository,
 )
 
 logger = structlog.get_logger()
@@ -38,6 +39,7 @@ class Storage:
         """Initialize storage with database URL."""
         self.db_manager = DatabaseManager(database_url)
         self.users = UserRepository(self.db_manager)
+        self.voice_preferences = VoicePreferenceRepository(self.db_manager)
         self.sessions = SessionRepository(self.db_manager)
         self.project_threads = ProjectThreadRepository(self.db_manager)
         self.messages = MessageRepository(self.db_manager)
@@ -166,6 +168,15 @@ class Storage:
             await self.users.create_user(user)
 
         return user
+
+    async def get_voice_replies(self, user_id: int) -> bool:
+        """Whether the user wants spoken replies: on until they say otherwise."""
+        preference = await self.voice_preferences.get_preference(user_id)
+        return preference.voice_replies if preference else True
+
+    async def set_voice_replies(self, user_id: int, enabled: bool) -> None:
+        """Store the user's /voice choice."""
+        await self.voice_preferences.set_preference(user_id, enabled)
 
     async def create_session(
         self, user_id: int, project_path: str, session_id: str

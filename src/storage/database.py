@@ -310,6 +310,19 @@ class DatabaseManager:
                     ON project_threads(project_slug);
                 """,
             ),
+            (
+                5,
+                """
+                -- Each user's /voice on|off choice. No row means on. Kept apart
+                -- from users: it may be set before the user has a row there, and
+                -- older versions can still read that table after a rollback.
+                CREATE TABLE IF NOT EXISTS voice_preferences (
+                    user_id INTEGER PRIMARY KEY,
+                    voice_replies BOOLEAN NOT NULL,
+                    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                );
+                """,
+            ),
         ]
 
     async def _init_pool(self):

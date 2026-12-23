@@ -21,6 +21,7 @@ from .models import (
     SessionModel,
     ToolUsageModel,
     UserModel,
+    VoicePreferenceModel,
 )
 
 logger = structlog.get_logger()
@@ -113,6 +114,44 @@ class UserRepository:
             cursor = await conn.execute("SELECT * FROM users ORDER BY first_seen DESC")
             rows = await cursor.fetchall()
             return [UserModel.from_row(row) for row in rows]
+
+
+class VoicePreferenceRepository:
+    """Spoken-reply choices, one per user."""
+
+    def __init__(self, db_manager: DatabaseManager):
+        """Initialize repository."""
+        self.db = db_manager
+
+    async def get_preference(self, user_id: int) -> Optional[VoicePreferenceModel]:
+        """Get a user's choice, or None if they never made one."""
+        async with self.db.get_connection() as conn:
+            cursor = await conn.execute(
+                "SELECT * FROM voice_preferences WHERE user_id = ?", (user_id,)
+            )
+            row = await cursor.fetchone()
+            return VoicePreferenceModel.from_row(row) if row else None
+
+    async def set_preference(self, user_id: int, voice_replies: bool) -> None:
+        """Store a user's choice; raises if it could not be committed."""
+        async with self.db.get_connection() as conn:
+            try:
+                await conn.execute(
+                    """
+                    INSERT INTO voice_preferences
+                    (user_id, voice_replies, updated_at)
+                    VALUES (?, ?, ?)
+                    ON CONFLICT(user_id) DO UPDATE SET
+                        voice_replies = excluded.voice_replies,
+                        updated_at = excluded.updated_at
+                    """,
+                    (user_id, voice_replies, datetime.now(UTC)),
+                )
+                await conn.commit()
+            except Exception:
+                # The pooled connection must not commit this later.
+                await conn.rollback()
+                raise
 
 
 class SessionRepository:
