@@ -148,6 +148,23 @@ async def test_speech_stays_with_openrouter(tmp_path, monkeypatch):
     assert len(bot.voices) == 1 and len(bot.tts_requests) == 1
 
 
+async def test_voice_command_says_only_spoken_replies_are_missing(
+    tmp_path, monkeypatch
+):
+    FakeSDK(monkeypatch, "openai")
+
+    async with bot_for(tmp_path, "openai") as bot:
+        bot.storage.get_voice_replies.return_value = True
+        for text in ("/voice", "/voice on"):
+            entity = {"type": "bot_command", "offset": 0, "length": 6}
+            await bot.send(text=text, entities=[entity])
+
+    assert bot.sent == [
+        "Spoken replies are not set up on this bot, so nothing is spoken.",
+        "Saved, but spoken replies are not set up on this bot, so nothing is spoken.",
+    ]
+
+
 async def test_openai_debug_logging_does_not_reach_the_log(tmp_path, monkeypatch):
     """The SDK logs the audio at DEBUG, and OPENAI_LOG raises httpx's level."""
     FakeSDK(monkeypatch, "openai")

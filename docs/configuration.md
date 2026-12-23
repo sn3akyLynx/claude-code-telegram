@@ -332,7 +332,8 @@ missing. The flow is otherwise the same for all four. A provider that reports no
 language leaves it out of the marker; `local` never reports one.
 
 - **Spoken replies** always come from OpenRouter, whatever transcribes. Without
-  `OPENROUTER_API_KEY`, voice notes are answered in text only.
+  `OPENROUTER_API_KEY`, voice notes are answered in text only, and `/voice`
+  says that spoken replies are not set up.
 - **Models.** OpenAI shuts `whisper-1` down on 2027-02-26.
 - **Hidden variables.** Setting `MISTRAL_API_KEY` or `OPENAI_API_KEY` also
   removes that variable from the environment of Claude, its tools and its MCP

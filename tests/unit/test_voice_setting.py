@@ -139,6 +139,7 @@ async def test_unknown_arguments_get_usage_and_change_nothing(tmp_path, text):
         await command(bot, "/voice off")
 
         assert await command(bot, text) == USAGE
+        assert bot.audit.log_command.await_args.kwargs["success"] is False
         assert await command(bot, "/voice") == OFF
 
 
@@ -183,6 +184,29 @@ async def test_nothing_is_spoken_when_the_setting_cannot_be_read(tmp_path):
         assert bot.prompt == f"[Voice note in Norwegian]\n{SPOKEN}"
         assert bot.tts_requests == []
         assert await command(bot, "/voice") == NOT_READ
+        assert bot.audit.log_command.await_args.kwargs["success"] is False
+
+
+async def test_unreadable_setting_is_a_failure_also_with_the_host_off(tmp_path):
+    async with running(tmp_path, enable_voice_replies=False) as bot:
+        bot.storage.get_voice_replies.side_effect = OSError("database is locked")
+
+        assert await command(bot, "/voice") == HOST_OFF_STATE.format("unreadable")
+        assert bot.audit.log_command.await_args.kwargs["success"] is False
+
+
+async def test_a_change_is_audited_even_if_the_answer_cannot_be_sent(tmp_path):
+    async with running(tmp_path) as bot:
+        bot.send_text_error = NOW_OFF
+
+        entity = {"type": "bot_command", "offset": 0, "length": 6}
+        await bot.send(text="/voice off", entities=[entity])
+
+        bot.audit.log_command.assert_awaited_once_with(
+            user_id=USER_ID, command="voice", args=["off"], success=True
+        )
+        assert len(bot.errors) == 1  # the refused send
+        bot.errors.clear()
 
 
 async def test_command_is_audited(tmp_path):

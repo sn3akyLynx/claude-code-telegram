@@ -78,11 +78,10 @@ VOICE_HOST_OFF_TEXT = (
     "Spoken replies are off: the host setting turns them off for everyone. "
     "Your own setting is {}."
 )
-VOICE_NO_SPEECH_TEXT = (
-    "Voice messages are not set up on this bot, so nothing is spoken."
-)
+# The blank names what is missing: voice notes altogether, or only speech.
+VOICE_NO_SPEECH_TEXT = "{} are not set up on this bot, so nothing is spoken."
 VOICE_NO_SPEECH_SAVED_TEXT = (
-    "Saved, but voice messages are not set up on this bot, so nothing is spoken."
+    "Saved, but {} are not set up on this bot, so nothing is spoken."
 )
 VOICE_NOT_SAVED_TEXT = (
     "I couldn't save that, so your voice setting is unchanged. Try again."
@@ -768,35 +767,49 @@ class MessageOrchestrator:
         args = update.message.text.split()[1:]
         choice = " ".join(args).lower()
 
-        success = True
         if not args:
-            reply = await self._voice_state(context, user_id)
+            reply, success = await self._voice_state(context, user_id)
         elif choice not in ("on", "off"):
             reply, success = VOICE_USAGE_TEXT, False
         else:
             reply, success = await self._set_voice(context, user_id, choice == "on")
 
-        await update.message.reply_text(reply)
-
+        # Audited first: a change is stored even if the answer cannot be sent.
         audit_logger = context.bot_data.get("audit_logger")
         if audit_logger:
             await audit_logger.log_command(
                 user_id=user_id, command="voice", args=args, success=success
             )
 
+        await update.message.reply_text(reply)
+
     async def _voice_state(
         self, context: ContextTypes.DEFAULT_TYPE, user_id: int
-    ) -> str:
-        """Say whether voice notes get spoken replies, and why not."""
-        if context.bot_data.get("synthesizer") is None:
-            return VOICE_NO_SPEECH_TEXT
+    ) -> Tuple[str, bool]:
+        """Say whether voice notes get spoken replies, and why not.
+
+        The flag is False if the user's setting could not be read.
+        """
+        missing = self._voice_missing(context)
+        if missing:
+            return VOICE_NO_SPEECH_TEXT.format(missing.capitalize()), True
         wanted = await self._voice_wanted(context, user_id)
+        read = wanted is not None
         if not self.settings.enable_voice_replies:
             own = {True: "on", False: "off", None: "unreadable"}[wanted]
-            return VOICE_HOST_OFF_TEXT.format(own)
-        if wanted is None:
-            return VOICE_NOT_READ_TEXT
-        return VOICE_ON_TEXT if wanted else VOICE_OFF_TEXT
+            return VOICE_HOST_OFF_TEXT.format(own), read
+        if not read:
+            return VOICE_NOT_READ_TEXT, False
+        return VOICE_ON_TEXT if wanted else VOICE_OFF_TEXT, True
+
+    @staticmethod
+    def _voice_missing(context: ContextTypes.DEFAULT_TYPE) -> Optional[str]:
+        """What is not set up and keeps the bot from speaking, if anything."""
+        if context.bot_data.get("transcriber") is None:
+            return "voice messages"
+        if context.bot_data.get("synthesizer") is None:
+            return "spoken replies"
+        return None
 
     async def _set_voice(
         self, context: ContextTypes.DEFAULT_TYPE, user_id: int, enabled: bool
@@ -814,8 +827,9 @@ class MessageOrchestrator:
 
         if not enabled:
             return VOICE_SWITCHED_OFF_TEXT, True
-        if context.bot_data.get("synthesizer") is None:
-            return VOICE_NO_SPEECH_SAVED_TEXT, True
+        missing = self._voice_missing(context)
+        if missing:
+            return VOICE_NO_SPEECH_SAVED_TEXT.format(missing), True
         if not self.settings.enable_voice_replies:
             return VOICE_HOST_WINS_TEXT, True
         return VOICE_SWITCHED_ON_TEXT, True
