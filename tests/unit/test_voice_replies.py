@@ -205,8 +205,7 @@ async def test_ordinary_sentences_are_spoken_unaltered(tmp_path, sentence):
         bot.claude.run_command.return_value = answer(sentence)
         await bot.send_voice()
 
-    expected = sentence.replace("-----BEGIN PRIVATE KEY-----", "")
-    assert speech_text(bot) == expected
+    assert speech_text(bot) == sentence
 
 
 @pytest.mark.parametrize(
@@ -247,13 +246,23 @@ async def test_claude_failures_are_not_spoken(tmp_path, outcome):
     [
         httpx.Response(500, json={"error": {"message": DETAIL}}),
         httpx.Response(200, json={"error": {"message": DETAIL}}),
+        httpx.Response(500, content=MP3, headers={"content-type": "audio/mpeg"}),
         httpx.Response(200, content=b"", headers={"content-type": "audio/mpeg"}),
         httpx.Response(200, content=MP3),
         httpx.ReadTimeout(DETAIL),
         httpx.ConnectError(DETAIL),
         RuntimeError(DETAIL),
     ],
-    ids=["server", "json-200", "empty", "untyped", "timeout", "unreachable", "bug"],
+    ids=[
+        "server",
+        "json-200",
+        "audio-500",
+        "empty",
+        "untyped",
+        "timeout",
+        "unreachable",
+        "bug",
+    ],
 )
 async def test_failed_speech_adds_one_line_after_the_text(tmp_path, response):
     async with Voice(tmp_path) as bot:
@@ -325,11 +334,13 @@ async def test_answer_is_spoken_when_its_text_could_not_be_delivered(tmp_path):
         (b"ID3\x04\x00\x00\x00\x00\x01\x00" + bytes(128) + b"junk" + MP3, 3),
         # MPEG-2 Layer III, 64 kbit/s at 24 kHz: 24 ms a frame.
         ((b"\xff\xf3\x84\x00" + bytes(188)) * 250, 6),
+        # Bytes in the tag that look like frames do not count.
+        (b"ID3\x04\x00\x00\x00\x02\x45\x64" + MP3 + MP3, 3),
         (MP3[:417], 1),
         (b"not audio at all" * 100, None),
         (b"", None),
     ],
-    ids=["id3", "mpeg2", "one-frame", "garbage", "empty"],
+    ids=["id3", "mpeg2", "frames-in-id3", "one-frame", "garbage", "empty"],
 )
 def test_mp3_duration_is_read_from_the_frames(audio, seconds):
     assert mp3_duration(audio) == seconds
