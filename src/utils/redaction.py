@@ -21,6 +21,15 @@ _QUOTE = r"(?:\\?[\"'`])"
 _IN_URL = r"(?:[^\s@:]|:(?!//))"
 _IN_PASSWORD = r"(?:[^\s:]|:(?!//))"
 
+# "://user:" before a password. A port is not a password.
+_USER = (
+    r"(://(?!\[)[^\s:/]*:)"
+    r"(?!\d{1,5}[.,;)\]\"'>]*(?:[\s?#]|$))"  # host:8080 and more
+    r"(?!\d{1,5}/(?:" + _IN_URL + r"*/)?@)"  # host:3000/@scope
+    r"(?!\d{1,5}/" + _IN_URL + r"*(?:\s|$))"  # host:8080/path and more
+    r"(?=\S)"
+)
+
 _FLAG = r"((?:--token|--secret|--password|--api-key|--apikey|--auth)[= ]+)"
 
 # A wider form of a pattern is listed beside it, not in its place: a longer
@@ -84,15 +93,11 @@ _SECRET_PATTERNS: List[re.Pattern[str]] = [
     ),
     # A Bearer token with padding or "~"
     re.compile(r"(Bearer )(?P<guess>[A-Za-z0-9+/_.:=~-]{8,})"),
-    # Connection strings with credentials  user:pass@host. A port is not a
-    # password; a password may hold "/", "@" or, up to the first "@", spaces.
-    re.compile(
-        r"(://(?!\[)[^\s:/]*:)"
-        r"(?!\d{1,5}[.,;)\]\"'>]*(?:[\s?#]|$))"  # host:8080 and more
-        r"(?!\d{1,5}/(?:" + _IN_URL + r"*/)?@)"  # host:3000/@scope
-        r"(?!\d{1,5}/" + _IN_URL + r"*(?:\s|$))"  # host:8080/path and more
-        r"(?=\S)(?:" + _IN_PASSWORD + r"{4,}|[^@\n]{4,200})(@)"
-    ),
+    # Connection strings with credentials  user:pass@host
+    re.compile(_USER + r"(?P<login>" + _IN_PASSWORD + r"{4,})(@)"),
+    # A password may hold spaces, up to the first "@". Only for tool commands:
+    # in prose this runs from any URL with a port to a later "@".
+    re.compile(_USER + r"(?P<spaced>[^@\n]{4,200})(@)"),
 ]
 
 # Longer than any marker, such as "WEBHOOK_SECRET=" or "-----BEGIN ".
@@ -216,12 +221,25 @@ def _prefix(match: re.Match[str]) -> Tuple[str, int]:
 def _is_harmless(match: re.Match[str]) -> bool:
     """Whether the value is plainly not a secret, so speech can keep it."""
     groups = match.groupdict()
+    if "spaced" in groups:
+        return True
+    login = groups.get("login")
+    if login is not None:
+        # "user:password@host" describes the form of a connection string.
+        return login.lower() in ("password", "passord") or bool(
+            _PLACEHOLDER.fullmatch(login)
+        )
     basic = groups.get("basic")
     if basic is not None:
         return not (_is_credentials(basic) or _looks_random(basic))
     quoted = groups.get("quoted")
     if quoted is not None:
-        return bool(_PLACEHOLDER.fullmatch(quoted.strip("\\\"'`")))
+        value = quoted.strip("\\\"'`")
+        words = value.split()
+        # A phrase, such as a button label, unless a word in it looks like a key.
+        if len(words) > 1:
+            return not any(len(w) >= 6 and _looks_random(w) for w in words)
+        return bool(_PLACEHOLDER.fullmatch(value))
     env = groups.get("env")
     if env is not None:
         # The value stops at a quote: os.environ["KEY"] leaves "os.environ[".

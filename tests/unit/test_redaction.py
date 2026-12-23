@@ -102,7 +102,6 @@ def test_nothing_hidden_before_shows_in_tool_progress(command, secret):
     [
         f"psql postgres://admin:aB3/{KEY}@db/x",
         f"git clone https://user:ab/cd+{KEY}@host/r.git",
-        f"mysql://root:pa {KEY}@db",
         # A value that ends with the next marker.
         f"cli TOKEN=abcdefghBearer {KEY}",
         f"cli Bearer abcdefgh.:Basic {KEY}",
@@ -130,6 +129,13 @@ def test_nothing_hidden_before_shows_in_tool_progress(command, secret):
 def test_secret_is_dropped_from_speech_and_tool_progress(command):
     assert KEY not in remove_secrets(command)
     assert KEY not in redact_secrets(command)
+
+
+def test_password_with_a_space_is_hidden_in_tool_progress_only():
+    command = f"mysql://root:pa {KEY}@db"
+
+    assert KEY not in redact_secrets(command)
+    assert remove_secrets(command) == command
 
 
 def test_value_with_capitals_after_a_flag_is_a_secret():
@@ -195,3 +201,71 @@ def test_adversarial_input_does_not_stall_any_pattern():
         redact_secrets(text)
         # Generous: the quadratic pattern this guards against took over 8 s.
         assert time.perf_counter() - started < 3, repr(text[:60])
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Open `http://localhost:8080` and then email ola@example.com.",
+        "Serveren kjører på **http://localhost:8080**, og @arne har tilgang.",
+        "Visit http://localhost:8080! Then ping @arne.",
+        "Se (http://localhost:3000): kontakt kari@example.no.",
+        "Kjør mot http://localhost:{port} og send til drift@example.com.",
+        "Run `redis://localhost:6379` then `ssh deploy@server`.",
+        "Image: docker://registry:latest and tag it with name@sha256.",
+        'The button label is Password: "Show password" on the login page.',
+        'In short, the secret: "keep functions small and focused".',
+        "Passordet: 'minst åtte tegn' står det i kravene.",
+    ],
+)
+def test_prose_near_urls_and_quoted_phrases_is_spoken(text):
+    assert remove_secrets(text) == text
+
+
+# Replies of the kind Claude gives about this repository.
+REPLIES = [
+    "Alle 736 testene er grønne. Jeg har pushet til `feat/32-spoken-replies`.",
+    "Commit 005ae6290b2539713518633ea1a10ba37d9a9692 ligger på **development**.",
+    "I rebased onto `e54bcf0` and force-pushed; CI is running on #38.",
+    "API-serveren lytter på http://127.0.0.1:8080/health. Vil du at jeg tester den?",
+    "The webhook is at `POST http://localhost:8080/webhooks/github`, "
+    "signed with `GITHUB_WEBHOOK_SECRET`.",
+    "Sett `OPENROUTER_API_KEY` i `.env`, så virker talemeldingene.",
+    "Set `TELEGRAM_BOT_TOKEN` and `TELEGRAM_BOT_USERNAME`; both are required.",
+    "Token-autentisering slås på med `ENABLE_TOKEN_AUTH=true` og "
+    "`AUTH_TOKEN_SECRET`.",
+    "**Short answer:** the token is a `SecretStr`, so it never reaches the logs.",
+    "Passordet lagres ikke. Token-hashen ligger i tabellen `user_tokens`.",
+    "The rate limiter uses a token bucket: 10 requests per 60 seconds.",
+    "`max_tokens: 4096` is not set here; the SDK decides.",
+    "Spør @arne eller send e-post til arne@example.com hvis nøkkelen mangler.",
+    "Ask @sn3akyLynx to merge; the PR is https://github.com/sn3akyLynx/"
+    "claude-code-telegram/pull/38.",
+    "Clone with `git clone git@github.com:sn3akyLynx/claude-code-telegram.git`.",
+    "Docs are at https://openrouter.ai/docs/guides/overview/multimodal/tts.",
+    "Bot-API-et ligger på https://api.telegram.org, og filgrensen er 20 MB.",
+    "- `ALLOWED_USERS`: comma-separated IDs\n- `APPROVED_DIRECTORY`: the sandbox",
+    "Jeg fant tre ting:\n1. Tokenet utløper.\n2. Loggen er full.\n3. Testen feiler.",
+    "`SecurityValidator` blocks `.env`, `.ssh`, `id_rsa` and `.pem` files.",
+    "The auth header is `Authorization: Bearer <token>` for generic webhooks.",
+    "Bearer-autentisering brukes for andre leverandører enn GitHub.",
+    "GitHub uses HMAC-SHA256, not Basic authentication.",
+    "Kjør `poetry run pytest -k test_name -v` for å teste én ting.",
+    "Use `--token` to pass it, or leave it out and the bot reads the environment.",
+    "The secret is compared with `hmac.compare_digest`, which is timing safe.",
+    "I set `password = None` as the default in `create_test_config`.",
+    'Feilen var `KeyError: "token"` i `src/security/auth.py`, linje 112.',
+    'The config key is `"api_key": null` until you set one.',
+    "Database: `sqlite:///data/bot.db`. Ingen passord trengs.",
+    "Proxy-URL-en har formen `http://bruker:passord@vert:port`.",
+    "Redis would be `redis://localhost:6379/0`; we do not use it, @arne.",
+    "Versjon 1.3.0 er ute. Neste blir 1.4.0 (tag `v1.4.0`).",
+    "The session ID is stored per user and directory, so `/new` resets it.",
+    "Du kan slå av stemmen med `ENABLE_VOICE_REPLIES=false`.",
+    "Secrets such as API keys: never commit them. Passwords: same rule.",
+]
+
+
+@pytest.mark.parametrize("reply", REPLIES)
+def test_realistic_replies_are_spoken_unaltered(reply):
+    assert remove_secrets(reply) == reply
