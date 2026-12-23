@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main, security/v1.3.0-review]
+    branches: [main, security/v1.3.0-review, development]
   pull_request:
     branches: [main, security/v1.3.0-review]
 

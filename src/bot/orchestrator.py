@@ -692,7 +692,7 @@ class MessageOrchestrator:
     ) -> None:
         """Direct Claude passthrough. Simple progress. No suggestions."""
         user_id = update.effective_user.id
-        message_text = update.message.text
+        message_text = update.message.text or ""  # filters.TEXT
 
         logger.info(
             "Agentic text message",
@@ -700,13 +700,31 @@ class MessageOrchestrator:
             message_length=len(message_text),
         )
 
+        await self.run_agentic_turn(update, context, message_text)
+
+    async def run_agentic_turn(
+        self,
+        update: Update,
+        context: ContextTypes.DEFAULT_TYPE,
+        prompt: str,
+        *,
+        audit_command: str = "text_message",
+    ) -> Optional[str]:
+        """Run one Claude turn for a message: reply to it and record it.
+
+        Returns Claude's unformatted answer, or None when the turn produced
+        none; the user has then already been told why.
+        """
+        assert update.effective_user is not None  # message handlers have one
+        user_id = update.effective_user.id
+
         # Rate limit check
         rate_limiter = context.bot_data.get("rate_limiter")
         if rate_limiter:
             allowed, limit_message = await rate_limiter.check_rate_limit(user_id, 0.001)
             if not allowed:
                 await update.message.reply_text(f"⏱️ {limit_message}")
-                return
+                return None
 
         chat = update.message.chat
         await chat.send_action("typing")
@@ -719,7 +737,7 @@ class MessageOrchestrator:
             await progress_msg.edit_text(
                 "Claude integration not available. Check configuration."
             )
-            return
+            return None
 
         current_dir = context.user_data.get(
             "current_directory", self.settings.approved_directory
@@ -741,9 +759,10 @@ class MessageOrchestrator:
         heartbeat = self._start_typing_heartbeat(chat)
 
         success = True
+        answer: Optional[str] = None
         try:
             claude_response = await claude_integration.run_command(
-                prompt=message_text,
+                prompt=prompt,
                 working_directory=current_dir,
                 user_id=user_id,
                 session_id=session_id,
@@ -771,7 +790,7 @@ class MessageOrchestrator:
                     await storage.save_claude_interaction(
                         user_id=user_id,
                         session_id=claude_response.session_id,
-                        prompt=message_text,
+                        prompt=prompt,
                         response=claude_response,
                         ip_address=None,
                     )
@@ -785,6 +804,10 @@ class MessageOrchestrator:
             formatted_messages = formatter.format_claude_response(
                 claude_response.content
             )
+
+            # An error response carries the bot's explanation, not an answer
+            if not claude_response.is_error:
+                answer = claude_response.content
 
         except ClaudeToolValidationError as e:
             success = False
@@ -848,10 +871,12 @@ class MessageOrchestrator:
         if audit_logger:
             await audit_logger.log_command(
                 user_id=user_id,
-                command="text_message",
-                args=[message_text[:100]],
+                command=audit_command,
+                args=[prompt[:100]],
                 success=success,
             )
+
+        return answer
 
     async def agentic_document(
         self, update: Update, context: ContextTypes.DEFAULT_TYPE
