@@ -61,6 +61,23 @@ class UserModel:
 
 
 @dataclass
+class VoicePreferenceModel:
+    """A user's choice about spoken replies."""
+
+    user_id: int
+    voice_replies: bool
+    updated_at: Optional[datetime] = None
+
+    @classmethod
+    def from_row(cls, row: aiosqlite.Row) -> "VoicePreferenceModel":
+        """Create from database row."""
+        data = dict(row)
+        data["voice_replies"] = bool(data["voice_replies"])
+        data["updated_at"] = _parse_datetime(data.get("updated_at"))
+        return cls(**data)
+
+
+@dataclass
 class SessionModel:
     """Session data model."""
 

@@ -269,3 +269,21 @@ REPLIES = [
 @pytest.mark.parametrize("reply", REPLIES)
 def test_realistic_replies_are_spoken_unaltered(reply):
     assert remove_secrets(reply) == reply
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Fetch http://localhost:4873/lodash@4.17.21 first.",
+        "GET http://server:8080/api/users/ola@firma.no returns the user.",
+        "Try http://localhost:8080/users?email=ola@firma.no now.",
+        "It is served at http://localhost:8080/npm/vue@3/dist today.",
+    ],
+)
+def test_port_with_a_later_at_sign_is_spoken(text):
+    assert remove_secrets(text) == text
+
+
+def test_tool_progress_still_hides_what_follows_a_port_up_to_an_at_sign():
+    command = "curl http://localhost:4873/lodash@4.17.21"
+    assert redact_secrets(command) == "curl http://localhost:***4.17.21"
