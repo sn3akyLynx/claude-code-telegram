@@ -76,6 +76,7 @@ class Voice:
             num_turns=1,
         )
         self.storage = AsyncMock()
+        self.storage.get_voice_replies.return_value = True
         self.audit = AsyncMock()
         self.deps: Dict[str, Any] = {
             "auth_manager": AuthenticationManager([WhitelistAuthProvider([USER_ID])]),

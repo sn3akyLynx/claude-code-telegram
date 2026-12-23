@@ -284,8 +284,17 @@ and classic mode has no voice support.
   voice instruction from its first turn, and each voice prompt starts with a
   marker such as `[Voice note in Norwegian, reply read aloud]`. A language that
   is missing or not in `VOICE_EXPECTED_LANGUAGES` is left out, and so is "reply
-  read aloud" when `ENABLE_VOICE_REPLIES=false`. Sessions that are already open pick
+  read aloud" when no audio will be sent. Sessions that are already open pick
   up a changed instruction after `/new` or compaction.
+- **`/voice on|off`.** Each user switches spoken replies for themselves, in
+  every chat and project; `/voice` shows the setting. It is on until switched
+  off and is kept in the database across restarts. Off silences audio only:
+  voice notes are still transcribed and answered in text.
+  `ENABLE_VOICE_REPLIES=false` wins over `/voice on`; the choice is saved and
+  applies if the host allows spoken replies again. If the setting cannot be
+  read, nothing is spoken. Messages are handled one at a time, so `/voice off`
+  sent while a reply is being prepared takes effect after it: that reply is
+  still spoken.
 - **Limits.** Telegram lets a bot download 20 MB, and OpenRouter gives a
   provider about 60 seconds. A note that fails, for those or any other reason,
   gets a short reply and is not retried.

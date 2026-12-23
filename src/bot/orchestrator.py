@@ -9,7 +9,7 @@ import asyncio
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Any, AsyncIterator, Callable, Dict, List, Optional
+from typing import Any, AsyncIterator, Callable, Dict, List, Optional, Tuple
 
 import structlog
 from telegram import (
@@ -63,6 +63,34 @@ VOICE_REPLY_BLOCKED_TEXT = (
 )
 # The upload may have arrived, so it is not sent again.
 VOICE_REPLY_TIMED_OUT_TEXT = "Sending the voice reply timed out. It may still arrive."
+VOICE_ON_TEXT = "Spoken replies are on. /voice off gives you text only."
+VOICE_OFF_TEXT = "Spoken replies are off. /voice on turns them on again."
+VOICE_SWITCHED_ON_TEXT = "Spoken replies are on."
+VOICE_SWITCHED_OFF_TEXT = (
+    "Spoken replies are off in every chat and project, until you send /voice on."
+)
+VOICE_USAGE_TEXT = "Usage: /voice on, /voice off, or /voice to see the setting."
+VOICE_HOST_WINS_TEXT = (
+    "Saved, but spoken replies stay off: the host setting turns them off, and "
+    "it wins. Your setting applies if the host allows them again."
+)
+VOICE_HOST_OFF_TEXT = (
+    "Spoken replies are off: the host setting turns them off for everyone. "
+    "Your own setting is {}."
+)
+VOICE_NO_SPEECH_TEXT = (
+    "Voice messages are not set up on this bot, so nothing is spoken."
+)
+VOICE_NO_SPEECH_SAVED_TEXT = (
+    "Saved, but voice messages are not set up on this bot, so nothing is spoken."
+)
+VOICE_NOT_SAVED_TEXT = (
+    "I couldn't save that, so your voice setting is unchanged. Try again."
+)
+VOICE_NOT_READ_TEXT = (
+    "I couldn't read your voice setting, so voice notes are answered in text "
+    "only for now. Try again."
+)
 # The two forms Telegram's refusal takes.
 _VOICE_BLOCKED_ERRORS = (
     "voice_messages_forbidden",
@@ -298,6 +326,15 @@ class MessageOrchestrator:
         for cmd, handler in handlers:
             app.add_handler(CommandHandler(cmd, self._inject_deps(handler)))
 
+        # New messages only: an edited command must not change the setting.
+        app.add_handler(
+            CommandHandler(
+                "voice",
+                self._inject_deps(self.agentic_voice_setting),
+                filters=filters.UpdateType.MESSAGE,
+            )
+        )
+
         # Text messages -> Claude
         app.add_handler(
             MessageHandler(
@@ -398,6 +435,7 @@ class MessageOrchestrator:
                 BotCommand("status", "Show session status"),
                 BotCommand("verbose", "Set output verbosity (0/1/2)"),
                 BotCommand("repo", "List repos / switch workspace"),
+                BotCommand("voice", "Spoken replies on/off"),
             ]
             if self.settings.enable_project_threads:
                 commands.append(BotCommand("sync_threads", "Sync project topics"))
@@ -720,6 +758,79 @@ class MessageOrchestrator:
 
         await self.run_agentic_turn(update, context, message_text)
 
+    async def agentic_voice_setting(
+        self, update: Update, context: ContextTypes.DEFAULT_TYPE
+    ) -> None:
+        """Show or change the user's spoken replies: /voice [on|off]."""
+        assert update.effective_user is not None  # command handlers have one
+        assert update.message is not None and update.message.text is not None
+        user_id = update.effective_user.id
+        args = update.message.text.split()[1:]
+        choice = " ".join(args).lower()
+
+        success = True
+        if not args:
+            reply = await self._voice_state(context, user_id)
+        elif choice not in ("on", "off"):
+            reply, success = VOICE_USAGE_TEXT, False
+        else:
+            reply, success = await self._set_voice(context, user_id, choice == "on")
+
+        await update.message.reply_text(reply)
+
+        audit_logger = context.bot_data.get("audit_logger")
+        if audit_logger:
+            await audit_logger.log_command(
+                user_id=user_id, command="voice", args=args, success=success
+            )
+
+    async def _voice_state(
+        self, context: ContextTypes.DEFAULT_TYPE, user_id: int
+    ) -> str:
+        """Say whether voice notes get spoken replies, and why not."""
+        if context.bot_data.get("synthesizer") is None:
+            return VOICE_NO_SPEECH_TEXT
+        wanted = await self._voice_wanted(context, user_id)
+        if not self.settings.enable_voice_replies:
+            own = {True: "on", False: "off", None: "unreadable"}[wanted]
+            return VOICE_HOST_OFF_TEXT.format(own)
+        if wanted is None:
+            return VOICE_NOT_READ_TEXT
+        return VOICE_ON_TEXT if wanted else VOICE_OFF_TEXT
+
+    async def _set_voice(
+        self, context: ContextTypes.DEFAULT_TYPE, user_id: int, enabled: bool
+    ) -> Tuple[str, bool]:
+        """Store the choice; confirm it only once it is written.
+
+        It is stored also while the host or a missing key keeps replies silent,
+        so it is there when they no longer do.
+        """
+        try:
+            await context.bot_data["storage"].set_voice_replies(user_id, enabled)
+        except Exception as e:
+            logger.error("Voice setting not saved", error_type=type(e).__name__)
+            return VOICE_NOT_SAVED_TEXT, False
+
+        if not enabled:
+            return VOICE_SWITCHED_OFF_TEXT, True
+        if context.bot_data.get("synthesizer") is None:
+            return VOICE_NO_SPEECH_SAVED_TEXT, True
+        if not self.settings.enable_voice_replies:
+            return VOICE_HOST_WINS_TEXT, True
+        return VOICE_SWITCHED_ON_TEXT, True
+
+    async def _voice_wanted(
+        self, context: ContextTypes.DEFAULT_TYPE, user_id: int
+    ) -> Optional[bool]:
+        """The user's choice, or None when it cannot be read."""
+        try:
+            wanted = await context.bot_data["storage"].get_voice_replies(user_id)
+        except Exception as e:
+            logger.warning("Voice setting not read", error_type=type(e).__name__)
+            return None
+        return bool(wanted)
+
     async def agentic_voice(
         self, update: Update, context: ContextTypes.DEFAULT_TYPE
     ) -> None:
@@ -768,7 +879,7 @@ class MessageOrchestrator:
             )
 
         # Decided once, so the marker matches what happens to the answer.
-        synthesizer = self._reply_synthesizer(context)
+        synthesizer = await self._reply_synthesizer(context, user_id)
         marker = voice_marker(
             transcript.language,
             self.settings.voice_expected_languages or [],
@@ -788,11 +899,17 @@ class MessageOrchestrator:
         if synthesizer is not None and answer is not None:
             await self._speak(message, answer, synthesizer)
 
-    def _reply_synthesizer(
-        self, context: ContextTypes.DEFAULT_TYPE
+    async def _reply_synthesizer(
+        self, context: ContextTypes.DEFAULT_TYPE, user_id: int
     ) -> Optional[Synthesizer]:
-        """Return what speaks the answer to a voice note, or None for text only."""
+        """Return what speaks the answer to a voice note, or None for text only.
+
+        Text only also when the user's choice cannot be read: a lost "off" must
+        not make the bot speak.
+        """
         if not self.settings.enable_voice_replies:
+            return None
+        if not await self._voice_wanted(context, user_id):
             return None
         return context.bot_data.get("synthesizer")
 

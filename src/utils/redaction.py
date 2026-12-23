@@ -109,6 +109,8 @@ _PLACEHOLDER = re.compile(
     r"|(?:os\.environ|os\.getenv|process\.env)\b.*|string|none|null",
     re.IGNORECASE,
 )
+# What a "login" value starts with when it is really a port and a path.
+_PORT_AND_PATH = re.compile(r"\d{1,5}/")
 # What follows "sk-" in words such as "task-specific-loader-v2".
 _WORD = re.compile(r"[A-Z]?[a-z]+|[A-Z]+|v?\d{1,8}")
 # "\n" or "%3D" written out just before a key.
@@ -226,8 +228,11 @@ def _is_harmless(match: re.Match[str]) -> bool:
     login = groups.get("login")
     if login is not None:
         # "user:password@host" describes the form of a connection string.
-        return login.lower() in ("password", "passord") or bool(
-            _PLACEHOLDER.fullmatch(login)
+        return (
+            login.lower() in ("password", "passord")
+            or bool(_PLACEHOLDER.fullmatch(login))
+            # A port and a path, as in host:4873/lodash@4.17.21
+            or bool(_PORT_AND_PATH.match(login))
         )
     basic = groups.get("basic")
     if basic is not None:

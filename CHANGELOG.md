@@ -15,6 +15,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `VOICE_INSTRUCTION`, and `ENABLE_VOICE_REPLIES` to answer in text only.
   Agentic sessions' system prompt now describes voice notes. Recognised secrets
   are removed from the audio.
+- **`/voice on|off`** (agentic mode): switch spoken replies for yourself, in
+  every chat and project; `/voice` shows the setting. Stored in the database
+  (schema version 5), on by default. `ENABLE_VOICE_REPLIES=false` wins.
 - **Other transcription providers**, ported from upstream: `VOICE_PROVIDER`
   chooses `openrouter` (default), `mistral`, `openai` or `local` (whisper.cpp
   and ffmpeg). Mistral and OpenAI need the optional `mistral` or `openai` extra
@@ -38,6 +41,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Secret redaction in tool progress messages no longer matches inside ordinary
   words (`task-...`) or across the text of a plain URL, and now covers Telegram
   bot tokens, JWTs, private keys and quoted password or token assignments.
+- Speech no longer garbles a URL with a port and a later `@`, such as
+  `http://localhost:4873/lodash@4.17.21`.
 
 ### Previously Added
 - **Agentic Mode** (default interaction model):
