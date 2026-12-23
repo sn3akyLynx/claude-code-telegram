@@ -6,10 +6,10 @@ classic mode, delegates to existing full-featured handlers.
 """
 
 import asyncio
-import re
 import time
+from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, AsyncIterator, Callable, Dict, List, Optional
 
 import structlog
 from telegram import (
@@ -20,7 +20,7 @@ from telegram import (
     Update,
 )
 from telegram.constants import ChatAction, FileSizeLimit
-from telegram.error import BadRequest
+from telegram.error import BadRequest, TimedOut
 from telegram.ext import (
     Application,
     CallbackQueryHandler,
@@ -35,7 +35,17 @@ from ..claude.sdk_integration import StreamUpdate
 from ..config.settings import Settings
 from ..projects import PrivateTopicsUnavailableError
 from ..utils.constants import SAFE_MESSAGE_LENGTH
-from ..voice import Transcriber, Transcript, TranscriptionError, voice_marker
+from ..utils.redaction import redact_secrets as _redact_secrets
+from ..utils.redaction import remove_secrets
+from ..voice import (
+    SpeechError,
+    Synthesizer,
+    Transcriber,
+    Transcript,
+    TranscriptionError,
+    mp3_duration,
+    voice_marker,
+)
 from .utils.html_format import escape_html
 
 logger = structlog.get_logger()
@@ -46,48 +56,21 @@ VOICE_NOT_SET_UP_TEXT = (
 VOICE_FAILED_TEXT = (
     "I couldn't transcribe that voice message. Please try again or type it."
 )
-
-# Patterns that look like secrets/credentials in CLI arguments
-_SECRET_PATTERNS: List[re.Pattern[str]] = [
-    # API keys / tokens (sk-ant-..., sk-..., ghp_..., gho_..., github_pat_..., xoxb-...)
-    re.compile(
-        r"(sk-ant-api\d*-[A-Za-z0-9_-]{10})[A-Za-z0-9_-]*"
-        r"|(sk-[A-Za-z0-9_-]{20})[A-Za-z0-9_-]*"
-        r"|(ghp_[A-Za-z0-9]{5})[A-Za-z0-9]*"
-        r"|(gho_[A-Za-z0-9]{5})[A-Za-z0-9]*"
-        r"|(github_pat_[A-Za-z0-9_]{5})[A-Za-z0-9_]*"
-        r"|(xoxb-[A-Za-z0-9]{5})[A-Za-z0-9-]*"
-    ),
-    # AWS access keys
-    re.compile(r"(AKIA[0-9A-Z]{4})[0-9A-Z]{12}"),
-    # Generic long hex/base64 tokens after common flags/env patterns
-    re.compile(
-        r"((?:--token|--secret|--password|--api-key|--apikey|--auth)"
-        r"[= ]+)['\"]?[A-Za-z0-9+/_.:-]{8,}['\"]?"
-    ),
-    # Inline env assignments like KEY=value
-    re.compile(
-        r"((?:TOKEN|SECRET|PASSWORD|API_KEY|APIKEY|AUTH_TOKEN|PRIVATE_KEY"
-        r"|ACCESS_KEY|CLIENT_SECRET|WEBHOOK_SECRET)"
-        r"=)['\"]?[^\s'\"]{8,}['\"]?"
-    ),
-    # Bearer / Basic auth headers
-    re.compile(r"(Bearer )[A-Za-z0-9+/_.:-]{8,}" r"|(Basic )[A-Za-z0-9+/=]{8,}"),
-    # Connection strings with credentials  user:pass@host
-    re.compile(r"://([^:]+:)[^@]{4,}(@)"),
-]
-
-
-def _redact_secrets(text: str) -> str:
-    """Replace likely secrets/credentials with redacted placeholders."""
-    result = text
-    for pattern in _SECRET_PATTERNS:
-        result = pattern.sub(
-            lambda m: next((g + "***" for g in m.groups() if g is not None), "***"),
-            result,
-        )
-    return result
-
+VOICE_REPLY_FAILED_TEXT = "I couldn't send the voice reply."
+VOICE_REPLY_BLOCKED_TEXT = (
+    "I couldn't send the voice reply: your Telegram privacy settings block "
+    "voice messages from this bot."
+)
+# The upload may have arrived, so it is not sent again.
+VOICE_REPLY_TIMED_OUT_TEXT = "Sending the voice reply timed out. It may still arrive."
+# The two forms Telegram's refusal takes.
+_VOICE_BLOCKED_ERRORS = (
+    "voice_messages_forbidden",
+    "restricted receiving of voice",
+)
+# A reply's audio is large: far more than PTB's 20 s media write timeout.
+VOICE_UPLOAD_TIMEOUT_SECONDS = 180.0
+TYPING_INTERVAL_SECONDS = 2.0
 
 # Tool name -> friendly emoji mapping for verbose output
 _TOOL_ICONS: Dict[str, str] = {
@@ -642,9 +625,17 @@ class MessageOrchestrator:
         return ""
 
     @staticmethod
+    def _topic_kwargs(message: Any) -> Dict[str, Any]:
+        """Arguments that aim a chat action at the message's topic."""
+        if message.is_topic_message is True:
+            return {"message_thread_id": message.message_thread_id}
+        return {}
+
+    @staticmethod
     def _start_typing_heartbeat(
         chat: Any,
         interval: float = 2.0,
+        **topic: Any,
     ) -> "asyncio.Task[None]":
         """Start a background typing indicator task.
 
@@ -658,7 +649,7 @@ class MessageOrchestrator:
                 while True:
                     await asyncio.sleep(interval)
                     try:
-                        await chat.send_action("typing")
+                        await chat.send_action("typing", **topic)
                     except Exception:
                         pass
             except asyncio.CancelledError:
@@ -776,23 +767,99 @@ class MessageOrchestrator:
                 reply_to_message_id=message.message_id if start == 0 else None,
             )
 
-        # Nothing is read aloud until spoken replies exist (#32).
+        # Decided once, so the marker matches what happens to the answer.
+        synthesizer = self._reply_synthesizer(context)
         marker = voice_marker(
             transcript.language,
             self.settings.voice_expected_languages or [],
-            read_aloud=False,
+            read_aloud=synthesizer is not None,
         )
         prompt = f"{marker}\n{transcript.text}"
         if message.caption:
             prompt += f"\n\nCaption: {message.caption}"
 
-        await self.run_agentic_turn(
+        answer = await self.run_agentic_turn(
             update,
             context,
             prompt,
             audit_command="voice_message",
             rate_limit_checked=True,
         )
+        if synthesizer is not None and answer is not None:
+            await self._speak(message, answer, synthesizer)
+
+    def _reply_synthesizer(
+        self, context: ContextTypes.DEFAULT_TYPE
+    ) -> Optional[Synthesizer]:
+        """Return what speaks the answer to a voice note, or None for text only."""
+        if not self.settings.enable_voice_replies:
+            return None
+        return context.bot_data.get("synthesizer")
+
+    async def _speak(
+        self, message: Message, answer: str, synthesizer: Synthesizer
+    ) -> None:
+        """Send Claude's answer as a voice message; a failure adds one line.
+
+        Only the error type is logged: errors can carry the reply, the
+        provider's response or a URL with the bot token.
+        """
+        text = remove_secrets(answer)
+        if not text.strip():
+            return
+
+        try:
+            async with self._chat_action(message, ChatAction.RECORD_VOICE):
+                audio = await synthesizer.synthesize(text)
+                await message.reply_voice(
+                    audio,
+                    filename="reply.mp3",
+                    duration=mp3_duration(audio),
+                    reply_to_message_id=message.message_id,
+                    write_timeout=VOICE_UPLOAD_TIMEOUT_SECONDS,
+                    read_timeout=VOICE_UPLOAD_TIMEOUT_SECONDS,
+                )
+            return
+        except SpeechError as e:
+            reason, notice = str(e), VOICE_REPLY_FAILED_TEXT
+        except BadRequest as e:  # before TimedOut: both are NetworkErrors
+            reason, notice = "Telegram refused the upload", VOICE_REPLY_FAILED_TEXT
+            if any(known in e.message.lower() for known in _VOICE_BLOCKED_ERRORS):
+                reason, notice = "blocked by privacy", VOICE_REPLY_BLOCKED_TEXT
+        except TimedOut:
+            reason, notice = "upload timed out", VOICE_REPLY_TIMED_OUT_TEXT
+        except Exception as e:
+            reason, notice = f"failed: {type(e).__name__}", VOICE_REPLY_FAILED_TEXT
+
+        logger.warning("Voice reply failed", reason=reason)
+        try:
+            await message.reply_text(notice, reply_to_message_id=message.message_id)
+        except Exception as e:
+            logger.warning("Voice notice not sent", error_type=type(e).__name__)
+
+    @staticmethod
+    @asynccontextmanager
+    async def _chat_action(message: Message, action: str) -> AsyncIterator[None]:
+        """Keep a chat action visible, in the message's topic, during the block."""
+
+        async def _show() -> None:
+            try:
+                # Unlike chat.send_action, this lands in the right topic.
+                await message.reply_chat_action(action)
+            except Exception:
+                pass
+
+        async def _keep_showing() -> None:
+            while True:
+                await asyncio.sleep(4)
+                await _show()
+
+        await _show()
+        heartbeat = asyncio.create_task(_keep_showing())
+        try:
+            yield
+        finally:
+            heartbeat.cancel()
 
     async def _transcribe_voice(
         self, message: Message, transcriber: Transcriber
@@ -806,27 +873,14 @@ class MessageOrchestrator:
         voice = message.voice
         assert voice is not None
 
-        async def _typing() -> None:
-            try:
-                # Unlike chat.send_action, this lands in the right topic.
-                await message.reply_chat_action(ChatAction.TYPING)
-            except Exception:
-                pass
-
-        async def _keep_typing() -> None:
-            while True:
-                await asyncio.sleep(4)
-                await _typing()
-
         if voice.file_size and voice.file_size > FileSizeLimit.FILESIZE_DOWNLOAD:
             raise TranscriptionError("voice note exceeds the download limit")
 
-        await _typing()
-        heartbeat = asyncio.create_task(_keep_typing())
         try:
-            file = await voice.get_file()
-            audio = bytes(await file.download_as_bytearray())
-            return await transcriber.transcribe(audio)
+            async with self._chat_action(message, ChatAction.TYPING):
+                file = await voice.get_file()
+                audio = bytes(await file.download_as_bytearray())
+                return await transcriber.transcribe(audio)
         except TranscriptionError:
             raise
         except BadRequest as e:
@@ -838,8 +892,6 @@ class MessageOrchestrator:
             raise TranscriptionError(reason) from None
         except Exception as e:
             raise TranscriptionError(f"failed: {type(e).__name__}") from None
-        finally:
-            heartbeat.cancel()
 
     async def _within_rate_limit(
         self, update: Update, context: ContextTypes.DEFAULT_TYPE
@@ -881,7 +933,8 @@ class MessageOrchestrator:
             return None
 
         chat = update.message.chat
-        await chat.send_action("typing")
+        topic = self._topic_kwargs(update.message)
+        await chat.send_action("typing", **topic)
 
         verbose_level = self._get_verbose_level(context)
         progress_msg = await update.message.reply_text("Working...")
@@ -910,7 +963,7 @@ class MessageOrchestrator:
         )
 
         # Independent typing heartbeat — stays alive even with no stream events
-        heartbeat = self._start_typing_heartbeat(chat)
+        heartbeat = self._start_typing_heartbeat(chat, TYPING_INTERVAL_SECONDS, **topic)
 
         success = True
         answer: Optional[str] = None

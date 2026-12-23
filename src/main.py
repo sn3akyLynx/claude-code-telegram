@@ -39,7 +39,7 @@ from src.security.rate_limiter import RateLimiter
 from src.security.validators import SecurityValidator
 from src.storage.facade import Storage
 from src.storage.session_storage import SQLiteSessionStorage
-from src.voice import create_transcriber
+from src.voice import create_synthesizer, create_transcriber
 
 
 def quiet_library_loggers() -> None:
@@ -193,6 +193,7 @@ async def create_application(config: Settings) -> Dict[str, Any]:
         "claude_integration": claude_integration,
         "storage": storage,
         "transcriber": create_transcriber(config),
+        "synthesizer": create_synthesizer(config),
         "event_bus": event_bus,
         "project_registry": None,
         "project_threads_manager": None,

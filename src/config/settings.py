@@ -29,6 +29,8 @@ from src.utils.constants import (
     DEFAULT_SESSION_TIMEOUT_HOURS,
     DEFAULT_VOICE_EXPECTED_LANGUAGES,
     DEFAULT_VOICE_INSTRUCTION,
+    DEFAULT_VOICE_SPEECH_MODEL,
+    DEFAULT_VOICE_SPEECH_VOICE,
     DEFAULT_VOICE_TRANSCRIPTION_MODEL,
 )
 from src.utils.languages import language_name
@@ -202,6 +204,17 @@ class Settings(BaseSettings):
         DEFAULT_VOICE_TRANSCRIPTION_MODEL,
         description="OpenRouter speech-to-text model for voice notes",
     )
+    enable_voice_replies: bool = Field(
+        True, description="Answer voice notes with a voice message as well"
+    )
+    voice_speech_model: str = Field(
+        DEFAULT_VOICE_SPEECH_MODEL,
+        description="OpenRouter text-to-speech model for voice replies",
+    )
+    voice_speech_voice: str = Field(
+        DEFAULT_VOICE_SPEECH_VOICE,
+        description="Voice of the text-to-speech model",
+    )
     voice_expected_languages: Optional[List[str]] = Field(
         default=list(DEFAULT_VOICE_EXPECTED_LANGUAGES),
         description="Languages the voice marker may name",
@@ -322,7 +335,13 @@ class Settings(BaseSettings):
             names.append(name)
         return names
 
-    @field_validator("voice_transcription_model", "voice_instruction", mode="before")
+    @field_validator(
+        "voice_transcription_model",
+        "voice_speech_model",
+        "voice_speech_voice",
+        "voice_instruction",
+        mode="before",
+    )
     @classmethod
     def default_blank_voice_text(cls, v: Any, info: Any) -> Any:
         """Treat a blank value as unset."""

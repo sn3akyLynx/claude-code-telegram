@@ -740,3 +740,41 @@ async def test_system_prompt_voice_instruction(tmp_path, settings, voice_part):
         f"All file operations must stay within {tmp_path}. Use relative paths."
         + voice_part
     )
+
+
+@pytest.mark.parametrize(
+    "result, is_error, error_type",
+    [
+        ({}, False, None),
+        (
+            {"subtype": "error_max_turns", "is_error": True, "result": None},
+            True,
+            "error_max_turns",
+        ),
+        (
+            {"subtype": "error_during_execution", "is_error": False},
+            True,
+            "error_during_execution",
+        ),
+        # An API failure: "success" subtype, flagged as an error.
+        ({"is_error": True, "result": "API Error: 529"}, True, "api_error"),
+    ],
+)
+async def test_error_results_are_flagged(tmp_path, result, is_error, error_type):
+    config = Settings(
+        telegram_bot_token="test:token",
+        telegram_bot_username="testbot",
+        approved_directory=tmp_path,
+    )
+    factory = _mock_client_factory(
+        _make_assistant_message("Partial text"), _make_result_message(**result)
+    )
+
+    with patch("src.claude.sdk_integration.ClaudeSDKClient", side_effect=factory):
+        response = await ClaudeSDKManager(config).execute_command(
+            prompt="p", working_directory=tmp_path
+        )
+
+    assert (response.is_error, response.error_type) == (is_error, error_type)
+    # What the user is sent does not change.
+    assert response.content == (result.get("result", "Success") or "Partial text")
