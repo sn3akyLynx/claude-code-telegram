@@ -33,6 +33,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Pre-release support (`-rc`, `-beta`, `-alpha` tags)
 
 ### Security
+- `/git`: a filter driver with an empty name (`[filter ""]`) is switched off
+  like any other. `git describe --dirty`/`--broken` are rejected, as they run a
+  submodule's programs.
+- Download errors are no longer repeated in chat replies, and Telegram bot
+  tokens are removed from log output, including python-telegram-bot's own.
+- The document size limit applies to the downloaded file, not only to the size
+  Telegram states.
 - `/git`: a repository's partial-clone settings, `format.pretty`, signature
   program settings and non-UTF-8 filter names no longer lead git to run
   programs. A missing object now makes `diff`/`log` fail instead of being
@@ -44,6 +51,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Deployments using one need a new random token.
 
 ### Fixed
+- An upload whose size Telegram omits is handled instead of going unanswered.
+  Photos now have a 10 MB limit, and the voice note download limit applies to
+  the downloaded audio.
 - HTML session export keeps the label of a link that contains inline code or
   bold text.
 - A run that the Claude SDK ends with an error, such as reaching the turn limit,

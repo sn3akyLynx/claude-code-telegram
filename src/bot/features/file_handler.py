@@ -15,7 +15,7 @@ import zipfile
 from collections import defaultdict
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Dict, List
+from typing import Dict, List, Optional
 
 from telegram import Document
 
@@ -131,12 +131,18 @@ class FileHandler:
         }
 
     async def handle_document_upload(
-        self, document: Document, user_id: int, context: str = ""
+        self,
+        document: Document,
+        user_id: int,
+        context: str = "",
+        content: Optional[bytearray] = None,
     ) -> ProcessedFile:
-        """Process uploaded document"""
+        """Process uploaded document.
 
-        # Download file
-        file_path = await self._download_file(document)
+        ``content`` is the document if the caller has already downloaded it.
+        """
+
+        file_path = await self._download_file(document, content)
 
         try:
             # Detect file type
@@ -156,17 +162,19 @@ class FileHandler:
             # Cleanup
             file_path.unlink(missing_ok=True)
 
-    async def _download_file(self, document: Document) -> Path:
-        """Download file from Telegram"""
-        # Get file
-        file = await document.get_file()
-
+    async def _download_file(
+        self, document: Document, content: Optional[bytearray] = None
+    ) -> Path:
+        """Put the document in a temp file, downloading it unless given"""
         # Create temp file path
         file_name = document.file_name or f"file_{uuid.uuid4()}"
         file_path = self.temp_dir / file_name
 
-        # Download to path
-        await file.download_to_drive(str(file_path))
+        if content is None:
+            file = await document.get_file()
+            await file.download_to_drive(str(file_path))
+        else:
+            file_path.write_bytes(content)
 
         return file_path
 

@@ -6,6 +6,8 @@ faked, and every registered handler is recorded on entry.
 """
 
 import asyncio
+import io
+import logging
 from datetime import UTC, datetime
 from unittest.mock import AsyncMock, MagicMock
 
@@ -13,12 +15,14 @@ import pytest
 from structlog.testing import capture_logs
 from telegram import Chat, Message, Update, User
 from telegram.constants import FileSizeLimit
-from telegram.error import BadRequest, Forbidden, TimedOut
+from telegram.error import BadRequest, Forbidden, NetworkError, TimedOut
 from telegram.ext import ExtBot, TypeHandler
 
 from src.bot import core
+from src.bot.features.file_handler import FileHandler
 from src.bot.features.image_handler import ImageHandler
 from src.bot.middleware.best_effort import best_effort
+from src.main import quiet_library_loggers
 from src.utils.constants import MAX_FILE_SIZE_BYTES
 from tests.unit.test_bot.test_update_authorization import (  # noqa: F401
     AUTHORIZED_USER_ID,
@@ -529,3 +533,104 @@ async def test_voice_note_is_limited_by_its_real_size(harness, excess):
     await h.process(AUTHORIZED_USER_ID, "voice")  # no file_size in the payload
 
     assert h.transcriber.transcribe.await_count == (0 if excess else 1)
+
+
+def use_file_handler(h, tmp_path):
+    validator = h.deps["security_validator"]
+    handler = FileHandler(MagicMock(approved_directory=tmp_path), validator)
+    h.deps["features"] = MagicMock(get_file_handler=lambda: handler)
+
+
+@pytest.mark.parametrize("enhanced", [False, True], ids=["basic", "file-handler"])
+@pytest.mark.parametrize("size", [None, 3], ids=["unstated", "understated"])
+@pytest.mark.parametrize("excess", [0, 1], ids=["at-limit", "over-limit"])
+@pytest.mark.parametrize("agentic", [True, False], ids=["agentic", "classic"])
+async def test_document_limit_uses_the_downloaded_length(
+    harness, tmp_path, agentic, excess, size, enhanced
+):
+    h = harness(agentic)
+    await h.log_in()
+    if enhanced:
+        use_file_handler(h, tmp_path)
+    serve_file(h, b"x" * (MAX_FILE_SIZE_BYTES + excess))
+
+    await upload_document(h, size)
+
+    assert h.claude.run_command.await_count == (0 if excess else 1)
+    assert ("too large" in sent_texts(h).lower()) is bool(excess)
+    assert h.download.await_count == 1
+
+
+TOKEN = "123456789:AAH-abcdefghijklmnopqrstuvwxyz_01234"
+FILE_URL = f"https://api.telegram.org/file/bot{TOKEN}/documents/file_1.txt"
+
+
+@pytest.mark.parametrize(
+    "kind", ["document", "stated_document", "file_handler_document", "photo"]
+)
+@pytest.mark.parametrize("stage", ["get_file", "download"])
+@pytest.mark.parametrize("agentic", [True, False], ids=["agentic", "classic"])
+async def test_download_error_text_reaches_neither_chat_nor_log(
+    harness, tmp_path, agentic, stage, kind
+):
+    h = harness(agentic)
+    await h.log_in()
+    error = NetworkError(f"502 Bad Gateway for {FILE_URL}")
+    if stage == "get_file":
+        h.download.side_effect = error
+    else:
+        file = MagicMock()
+        file.download_as_bytearray = AsyncMock(side_effect=error)
+        file.download_to_drive = AsyncMock(side_effect=error)
+        h.download.return_value = file
+    if kind == "photo":
+        images = ImageHandler(config=MagicMock())
+        h.deps["features"] = MagicMock(get_image_handler=lambda: images)
+    elif kind == "file_handler_document":
+        use_file_handler(h, tmp_path)
+
+    with capture_logs() as logs:
+        if kind == "photo":
+            await h.process(AUTHORIZED_USER_ID, "photo")
+        else:
+            await upload_document(h, None if kind == "document" else 3)
+
+    h.claude.run_command.assert_not_awaited()
+    told = sent_texts(h)
+    assert "could not" in told.lower()
+    assert TOKEN not in told and "api.telegram.org" not in told
+    assert TOKEN not in str(logs) and "api.telegram.org" not in str(logs)
+    assert "NetworkError" in str(logs)
+    audit = h.deps["audit_logger"]
+    assert TOKEN not in str(audit.mock_calls)
+
+
+@pytest.mark.parametrize(
+    "shown",
+    [
+        FILE_URL,
+        FILE_URL.replace(":AAH", "%3AAAH"),
+        "https://api.telegram.org/bot12345:short-token/getMe",
+        f"token {TOKEN} alone",
+    ],
+    ids=["url", "encoded", "short", "bare"],
+)
+def test_logging_output_never_holds_a_bot_token(monkeypatch, shown):
+    """python-telegram-bot logs an unparsable response body in full."""
+    stream = io.StringIO()
+    handler = logging.StreamHandler(stream)
+    monkeypatch.setattr(logging.getLogger(), "handlers", [handler])
+    quiet_library_loggers()
+
+    try:
+        raise ValueError(f"raised for {shown}")
+    except ValueError:
+        logging.getLogger("telegram.request.BaseRequest").exception(
+            'Can not load invalid JSON data: "%s"', f"<p>gateway: {shown}</p>"
+        )
+
+    out = stream.getvalue()
+    assert "Can not load invalid JSON data" in out and "gateway" in out
+    assert "ValueError: raised for" in out
+    for secret in (TOKEN.split(":")[1], "AAH-abc", "short-token"):
+        assert secret not in out

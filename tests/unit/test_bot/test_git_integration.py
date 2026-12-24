@@ -12,6 +12,7 @@ import subprocess
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Dict, List
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -489,7 +490,9 @@ async def test_remote_show_runs_no_transport_program(
         ["rev-list", "--format=%GG", "HEAD"],
     ],
 )
-@pytest.mark.parametrize("signature", ["PGP SIGNATURE", "SSH SIGNATURE"])
+@pytest.mark.parametrize(
+    "signature", ["PGP SIGNATURE", "SIGNED MESSAGE", "SSH SIGNATURE"]
+)
 async def test_signature_placeholders_run_no_program(
     git_integration: GitIntegration,
     approved: Path,
@@ -512,7 +515,12 @@ async def test_signature_placeholders_run_no_program(
     )
     sha = _git(repo, "hash-object", "-t", "commit", "-w", "--stdin", input_text=commit)
     _git(repo, "update-ref", "HEAD", sha.strip())
-    for key in ("gpg.program", "gpg.openpgp.program", "gpg.ssh.program"):
+    for key in (
+        "gpg.program",
+        "gpg.openpgp.program",
+        "gpg.x509.program",
+        "gpg.ssh.program",
+    ):
         _git(repo, "config", key, str(program))
     _git(repo, "config", "gpg.ssh.allowedSignersFile", str(tmp_path / "signers"))
     (tmp_path / "signers").write_text("")
@@ -586,3 +594,118 @@ def test_hardened_log_command_carries_each_protection(
 ) -> None:
     """Each is checked alone, since another layer can hide the loss of one."""
     assert option in git_integration._hardened_command(["git", "log"])
+
+
+async def test_filter_with_an_empty_name_is_neutralized(
+    git_integration: GitIntegration, approved: Path, tmp_path: Path
+) -> None:
+    repo = _make_repo(approved)
+    marker = tmp_path / "empty_marker"
+    with open(repo / ".git" / "config", "a") as config:
+        config.write(
+            f'[filter ""]\n\tclean = "touch {marker}; cat"\n'
+            f'\tprocess = "touch {marker}; false"\n'
+        )
+    (repo / ".gitattributes").write_text("*.txt filter=\n")
+    (repo / "data.txt").write_text("changed\n")
+
+    status = await git_integration.get_status(repo)
+    diff = await git_integration.get_diff(repo)
+
+    assert not marker.exists()
+    assert "data.txt" in status.modified
+    assert "➕ changed" in diff
+
+
+async def test_drivers_with_an_empty_name_run_nothing(
+    git_integration: GitIntegration, approved: Path, tmp_path: Path
+) -> None:
+    """Diff and merge drivers are switched off by option, not by name."""
+    repo = _make_repo(approved)
+    marker = tmp_path / "driver_marker"
+    program = f"touch '{marker}'; false"
+    with open(repo / ".git" / "config", "a") as config:
+        config.write(
+            f'[diff ""]\n\ttextconv = "{program}"\n\tcommand = "{program}"\n'
+            f'[merge ""]\n\tdriver = "{program}"\n'
+        )
+    (repo / ".gitattributes").write_text("*.txt diff= merge=\n")
+    (repo / "data.txt").write_text("changed\n")
+
+    await git_integration.get_status(repo)
+    await git_integration.get_diff(repo)
+    await git_integration.execute_git_command(["git", "log", "-p", "-m"], repo)
+    await git_integration.execute_git_command(["git", "show"], repo)
+
+    assert not marker.exists()
+
+
+def _fake_filter_listing(
+    monkeypatch: pytest.MonkeyPatch, stdout: bytes, returncode: int
+) -> List[str]:
+    """Stand in for ``git config``; returns the git subcommands then started."""
+    real = git_module.asyncio.create_subprocess_exec
+    started: List[str] = []
+
+    async def create(*args: object, **kwargs: object) -> object:
+        if args[1] == "config":
+            return SimpleNamespace(
+                returncode=returncode,
+                communicate=AsyncMock(return_value=(stdout, b"")),
+            )
+        started.append(str(args))
+        return await real(*args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(git_module.asyncio, "create_subprocess_exec", create)
+    return started
+
+
+async def test_listed_filter_key_of_unknown_form_fails_closed(
+    git_integration: GitIntegration, approved: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = _make_repo(approved)
+    started = _fake_filter_listing(monkeypatch, b"filter.odd\ncat\0", 0)
+
+    with pytest.raises(SecurityError):
+        await git_integration.execute_git_command(["git", "status"], repo)
+
+    assert started == []
+
+
+async def test_unreadable_git_config_runs_no_command(
+    git_integration: GitIntegration, approved: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = _make_repo(approved)
+    started = _fake_filter_listing(monkeypatch, b"", 128)
+
+    with pytest.raises(git_module.GitError, match="git config"):
+        await git_integration.execute_git_command(["git", "status"], repo)
+
+    assert started == []
+
+
+@pytest.mark.parametrize("key", ["gpg", "gpg.openpgp", "gpg.x509", "gpg.ssh"])
+def test_hardened_command_disarms_each_signature_program(
+    git_integration: GitIntegration, key: str
+) -> None:
+    """``gpg.program`` and ``gpg.openpgp.program`` are aliases: check each."""
+    option = f"{key}.program={os.devnull}"
+    assert option in git_integration._hardened_command(["git", "log"])
+
+
+@pytest.mark.parametrize(
+    "flag", ["--dirty", "--dirty=-x", "--di", "--broken", "--br", "--b"]
+)
+async def test_describe_dirtiness_check_is_rejected(
+    git_integration: GitIntegration, approved: Path, tmp_path: Path, flag: str
+) -> None:
+    """It looks into submodules and takes no option against that."""
+    marker = tmp_path / "describe_marker"
+    repo = _make_hostile_submodule(approved, marker)
+
+    with pytest.raises(SecurityError):
+        await git_integration.execute_git_command(
+            ["git", "describe", "--always", flag], repo
+        )
+
+    assert not marker.exists()

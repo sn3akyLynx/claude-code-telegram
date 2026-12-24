@@ -20,6 +20,8 @@ from ...config.settings import Settings
 from ...security.audit import AuditLogger
 from ...security.rate_limiter import RateLimiter
 from ...security.validators import SecurityValidator
+from ...utils.constants import MAX_FILE_SIZE_MB
+from ..features.image_handler import ImageTooLargeError
 from ..utils.html_format import escape_html
 
 logger = structlog.get_logger()
@@ -589,15 +591,14 @@ async def handle_document(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
                     )
                 return
 
-        # Check file size limits. Telegram may omit the size: download to
-        # learn it.
-        downloaded: Optional[bytearray] = None
-        if file_size is None:
-            file = await document.get_file()
-            downloaded = await file.download_as_bytearray()
-            file_size = len(downloaded)
-
+        # Check file size limits. The stated size is optional and unverified,
+        # so the limit also applies to what is downloaded.
         max_size = 10 * 1024 * 1024  # 10MB
+        file_bytes = bytearray()
+        if file_size is None or file_size <= max_size:
+            file = await document.get_file()
+            file_bytes = await file.download_as_bytearray()
+            file_size = len(file_bytes)
         if file_size > max_size:
             await update.message.reply_text(
                 f"❌ <b>File Too Large</b>\n\n"
@@ -636,6 +637,7 @@ async def handle_document(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
                     document,
                     user_id,
                     update.message.caption or "Please review this file:",
+                    content=file_bytes,
                 )
                 prompt = processed_file.prompt
 
@@ -648,17 +650,12 @@ async def handle_document(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
             except Exception as e:
                 logger.warning(
                     "Enhanced file handler failed, falling back to basic handler",
-                    error=str(e),
+                    error_type=type(e).__name__,
                 )
                 file_handler = None  # Fall back to basic handling
 
         if not file_handler:
             # Fall back to basic file handling
-            file_bytes = downloaded
-            if file_bytes is None:
-                file = await document.get_file()
-                file_bytes = await file.download_as_bytearray()
-
             # Try to decode as text
             try:
                 content = file_bytes.decode("utf-8")
@@ -775,8 +772,13 @@ async def handle_document(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         except Exception:
             pass
 
-        error_msg = f"❌ <b>Error processing file</b>\n\n{escape_html(str(e))}"
-        await update.message.reply_text(error_msg, parse_mode="HTML")
+        # The error text is not repeated: a download error can quote the file
+        # URL, which holds the bot token.
+        await update.message.reply_text(
+            "❌ <b>Error processing file</b>\n\n"
+            "The file could not be downloaded or processed.",
+            parse_mode="HTML",
+        )
 
         # Log failed file processing
         if audit_logger:
@@ -788,7 +790,9 @@ async def handle_document(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
                 file_size=file_size,
             )
 
-        logger.error("Error processing document", error=str(e), user_id=user_id)
+        logger.error(
+            "Error processing document", error_type=type(e).__name__, user_id=user_id
+        )
 
 
 async def handle_photo(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -886,11 +890,16 @@ async def handle_photo(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
                 )
 
         except Exception as e:
-            logger.error("Image processing failed", error=str(e), user_id=user_id)
-            await update.message.reply_text(
-                _format_error_message(e),
-                parse_mode="HTML",
+            # As for documents: the error text can quote the file URL.
+            logger.error(
+                "Image processing failed",
+                error_type=type(e).__name__,
+                user_id=user_id,
             )
+            reply = "❌ Could not download or process the image."
+            if isinstance(e, ImageTooLargeError):
+                reply = f"❌ Image too large (max {MAX_FILE_SIZE_MB}MB)."
+            await update.message.reply_text(reply)
     else:
         # Fall back to unsupported message
         await update.message.reply_text(

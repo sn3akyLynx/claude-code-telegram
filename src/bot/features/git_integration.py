@@ -27,6 +27,7 @@ argument-array execution model (no shell is ever involved):
   ``remote.<name>.uploadpack``, ``core.sshCommand`` or a remote helper
 * ``status -v`` (textconv) and ``--remerge-diff``/``--diff-merges`` (merge
   drivers) are rejected, ``log.diffMerges`` is pinned
+* ``describe --dirty``/``--broken`` are rejected (they look into submodules)
 * ``GIT_EDITOR=false`` -- ``core.editor``
 * ``--ignore-submodules=all`` and ``submodule.recurse=false`` -- status/diff
   would otherwise run git inside submodules, whose own config/filters are not
@@ -37,7 +38,7 @@ argument-array execution model (no shell is ever involved):
 
 Git-version assumptions: ``GIT_CONFIG_GLOBAL`` needs git >= 2.32 (older
 versions are covered by pointing ``HOME`` at a non-existent directory),
-``GIT_NO_LAZY_FETCH`` >= 2.45 (release notes), ``GIT_ALLOW_PROTOCOL`` >= 2.6.1,
+``GIT_NO_LAZY_FETCH`` >= 2.45 (git(1)), ``GIT_ALLOW_PROTOCOL`` >= 2.6.1,
 ``GIT_OPTIONAL_LOCKS`` >= 2.15, ``--no-show-signature`` >= 2.10. See
 docs/configuration.md ("Git subprocess hardening") for documentation links.
 """
@@ -159,15 +160,17 @@ class GitIntegration:
 
     # ``status -v``, in a short-option cluster or as an abbreviated long option.
     _VERBOSE_STATUS_RE = re.compile(r"^(-[^-]*v|--v)")
+    # ``describe --dirty``/``--broken``, also abbreviated: the check looks into
+    # submodules and ``describe`` has no option to leave them out.
+    _DIRTY_DESCRIBE_RE = re.compile(r"^--(di|b)")
 
     # Subcommands that accept diff options / signature options.
     _DIFF_COMMANDS: Set[str] = {"diff", "log", "show"}
     _SIGNATURE_COMMANDS: Set[str] = {"log", "show"}
     _SUBMODULE_AWARE_COMMANDS: Set[str] = {"status", "diff", "log", "show"}
 
-    _FILTER_KEY_RE = re.compile(
-        rb"^filter\.(?P<name>.+)\.(clean|smudge|process)$", re.DOTALL
-    )
+    # The name may be empty (``[filter ""]``) but never holds a newline.
+    _FILTER_KEY_RE = re.compile(rb"^filter\.(?P<name>.*)\.(clean|smudge|process)$")
 
     def __init__(self, settings: Settings):
         """Initialize git integration.
@@ -249,8 +252,13 @@ class GitIntegration:
         # would override some other driver.
         names: List[bytes] = []
         for entry in stdout.split(b"\0"):
+            if not entry:
+                continue
             match = self._FILTER_KEY_RE.match(entry.split(b"\n", 1)[0])
-            if match and match.group("name") not in names:
+            if not match:
+                # Listed by git but not understood, so it cannot be overridden.
+                raise SecurityError("Unsupported git filter key in repository")
+            if match.group("name") not in names:
                 names.append(match.group("name"))
 
         overrides: List[bytes] = []
@@ -302,6 +310,11 @@ class GitIntegration:
             self._VERBOSE_STATUS_RE.match(arg) for arg in command[2:]
         ):
             raise SecurityError("Verbose git status is not allowed")
+
+        if command[1] == "describe" and any(
+            self._DIRTY_DESCRIBE_RE.match(arg) for arg in command[2:]
+        ):
+            raise SecurityError("git describe --dirty/--broken is not allowed")
 
         # Validate working directory
         try:

@@ -640,13 +640,14 @@ repository's `.git/config` and `.gitattributes`, every invocation is hardened
 | `core.fsmonitor` | `-c core.fsmonitor=false` | [git-config](https://git-scm.com/docs/git-config#Documentation/git-config.txt-corefsmonitor) |
 | Hooks (e.g. `post-index-change` fired when `status` refreshes the index) | `-c core.hooksPath=/dev/null`, `GIT_OPTIONAL_LOCKS=0` | [githooks](https://git-scm.com/docs/githooks), [git](https://git-scm.com/docs/git#Documentation/git.txt-codeGITOPTIONALLOCKScode) |
 | `diff.external`, `diff.<driver>.command`, `diff.<driver>.textconv` | `--no-ext-diff --no-textconv` on `diff`/`log`/`show` | [git-diff](https://git-scm.com/docs/git-diff) |
-| Clean/smudge/process filters (run by `status`/`diff` to compare content) | each `filter.<name>.*` found in the repo is blanked, `required=false` (names are handled as bytes, so they need not be UTF-8) | [gitattributes](https://git-scm.com/docs/gitattributes#_filter) |
+| Clean/smudge/process filters (run by `status`/`diff` to compare content) | each `filter.<name>.*` found in the repo is blanked, `required=false` (names are handled as bytes, so they need not be UTF-8, and may be empty; a listed key of any other form stops the command) | [gitattributes](https://git-scm.com/docs/gitattributes#_filter) |
 | `gpg.program` / `log.showSignature` | `-c log.showSignature=false`, `--no-show-signature` | [git-log](https://git-scm.com/docs/git-log) |
 | `core.pager`, `pager.<cmd>` | `git --no-pager` | [git](https://git-scm.com/docs/git) |
 | `format.pretty` with `%G` placeholders, `gpg.program`, `gpg.<format>.program` | `-c format.pretty=medium`; `-c gpg.program=/dev/null`, likewise `gpg.openpgp`, `gpg.x509` and `gpg.ssh` | [git-config](https://git-scm.com/docs/git-config#Documentation/git-config.txt-formatpretty), [gpg.program](https://git-scm.com/docs/git-config#Documentation/git-config.txt-gpgprogram) |
-| Lazy fetch in a partial clone (`remote.<name>.uploadpack`, `core.sshCommand`, `core.gitProxy`, `remote.<name>.vcs`, `ext::` URLs, `credential.helper`, `core.askPass`, `core.alternateRefsCommand`) | `GIT_NO_LAZY_FETCH=1`; for older git, `GIT_ALLOW_PROTOCOL` set to empty (no transport allowed, also for `git remote show`) and `GIT_SSH_COMMAND=false` | [git 2.45.0 release notes](https://github.com/git/git/blob/v2.45.0/Documentation/RelNotes/2.45.0.txt), [GIT_ALLOW_PROTOCOL](https://git-scm.com/docs/git#Documentation/git.txt-codeGITALLOWPROTOCOLcode) |
+| Lazy fetch in a partial clone (`remote.<name>.uploadpack`, `core.sshCommand`, `core.gitProxy`, `remote.<name>.vcs`, `ext::` URLs, `credential.helper`, `core.askPass`, `core.alternateRefsCommand`) | `GIT_NO_LAZY_FETCH=1`; for older git, `GIT_ALLOW_PROTOCOL` set to empty (no transport allowed, also for `git remote show`) and `GIT_SSH_COMMAND=false` | [git(1) at v2.45.0](https://github.com/git/git/blob/v2.45.0/Documentation/git.txt), [GIT_ALLOW_PROTOCOL](https://git-scm.com/docs/git#Documentation/git.txt-codeGITALLOWPROTOCOLcode) |
 | `diff.<driver>.textconv` under `status -v`, which has no switch against it | `status -v`/`--verbose` is rejected | [git-status](https://git-scm.com/docs/git-status) |
 | `merge.<name>.driver` under `--remerge-diff` or `log.diffMerges=remerge` | `--remerge-diff` and `--diff-merges` are rejected; `-c log.diffMerges=separate` | [git-log](https://git-scm.com/docs/git-log) |
+| A submodule's config under `describe --dirty`/`--broken`, which has no switch against it | `--dirty` and `--broken` are rejected | [git-describe](https://git-scm.com/docs/git-describe) |
 | `core.editor` (`git branch --edit-description`) | `GIT_EDITOR=false` | [git](https://git-scm.com/docs/git) |
 | Aliases | fixed built-in subcommand from an allow-list (built-ins cannot be shadowed by aliases) | [git-config](https://git-scm.com/docs/git-config#Documentation/git-config.txt-alias) |
 | Inherited `GIT_DIR`, `GIT_EXTERNAL_DIFF`, `GIT_PAGER`, `GIT_CONFIG_*` | minimal child environment (`PATH` only is inherited) | [git](https://git-scm.com/docs/git#_git_commits) |
@@ -674,8 +675,9 @@ Options that would re-enable these (`--ext-diff`, `--textconv`,
 `--show-signature`, `--paginate`, `--output`, `--submodule`,
 `--recurse-submodules`, `--ignore-submodules`) are rejected.
 
-Git version assumptions: `GIT_NO_LAZY_FETCH` appears in the release notes of
-git 2.45.0; the source of the maintenance releases 2.39.4, 2.40.2, 2.41.1,
+Git version assumptions: `GIT_NO_LAZY_FETCH` is documented in
+`Documentation/git.txt` at git 2.45.0, whose release notes mention only the
+`--no-lazy-fetch` option; the source of the maintenance releases 2.39.4, 2.40.2, 2.41.1,
 2.42.2, 2.43.4 and 2.44.1 honours it too. Older git relies on
 `GIT_ALLOW_PROTOCOL` (2.6.1 or later). `GIT_CONFIG_GLOBAL` requires git >= 2.32 (older
 versions fall back to the non-existent `HOME`), `GIT_OPTIONAL_LOCKS` >= 2.15,
