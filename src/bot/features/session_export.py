@@ -316,6 +316,16 @@ class SessionExporter:
         text = html.escape(markdown.replace("\x00", ""), quote=True)
         stash: List[str] = []
 
+        def bold(value: str) -> str:
+            return re.sub(r"\*\*([^*\n]+)\*\*", r"<strong>\1</strong>", value)
+
+        def restore(value: str) -> str:
+            # A stashed fragment may hold earlier placeholders (code in a link
+            # label), and only earlier ones, so this ends.
+            return re.sub(
+                r"\x00(\d+)\x00", lambda m: restore(stash[int(m.group(1))]), value
+            )
+
         def keep(fragment: str) -> str:
             stash.append(fragment)
             return f"\x00{len(stash) - 1}\x00"
@@ -336,8 +346,11 @@ class SessionExporter:
         def link(m: "re.Match[str]") -> str:
             label, url = m.group(1), m.group(2)
             raw = re.sub(r"[\x00-\x20\x7f]", "", html.unescape(url)).lower()
-            if raw.startswith(("http://", "https://", "mailto:")):
-                return keep(f'<a href="{url}" rel="noopener noreferrer">{label}</a>')
+            # A placeholder in the URL would restore markup into the attribute.
+            if "\x00" not in url and raw.startswith(("http://", "https://", "mailto:")):
+                return keep(
+                    f'<a href="{url}" rel="noopener noreferrer">{bold(label)}</a>'
+                )
             return m.group(0)
 
         text = re.sub(r"\[([^\]\n]+)\]\(([^)\s]+)\)", link, text)
@@ -356,7 +369,7 @@ class SessionExporter:
         text = "\n".join(out_lines)
 
         # Bold / italic
-        text = re.sub(r"\*\*([^*\n]+)\*\*", r"<strong>\1</strong>", text)
+        text = bold(text)
 
         # Paragraphs: blocks separated by blank lines, block elements left bare
         blocks = []
@@ -371,4 +384,4 @@ class SessionExporter:
         text = "\n".join(blocks)
 
         # Restore stashed fragments
-        return re.sub(r"\x00(\d+)\x00", lambda m: stash[int(m.group(1))], text)
+        return restore(text)

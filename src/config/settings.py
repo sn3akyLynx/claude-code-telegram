@@ -38,6 +38,16 @@ from src.utils.constants import (
 from src.utils.languages import language_name
 
 
+def _is_repetition(value: str) -> bool:
+    """Whether ``value`` repeats a unit of at most half its length.
+
+    The last repeat may be cut short, and case is ignored. A random token does
+    not have this shape.
+    """
+    text = value.lower()
+    return any(text[n:] == text[:-n] for n in range(1, len(text) // 2 + 1))
+
+
 class Settings(BaseSettings):
     """Application settings loaded from environment variables."""
 
@@ -520,7 +530,7 @@ class Settings(BaseSettings):
             if (
                 len(secret) < 32
                 or secret.strip().lower() in placeholders
-                or len(set(secret)) == 1
+                or _is_repetition(secret)
             ):
                 raise ValueError(
                     "WEBHOOK_SECRET_TOKEN must be a randomly generated token "

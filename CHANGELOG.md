@@ -32,7 +32,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Makefile targets: `bump-patch`, `bump-minor`, `bump-major`, `release`, `version`
   - Pre-release support (`-rc`, `-beta`, `-alpha` tags)
 
+### Security
+- `/git`: a repository's partial-clone settings, `format.pretty`, signature
+  program settings and non-UTF-8 filter names no longer lead git to run
+  programs. A missing object now makes `diff`/`log` fail instead of being
+  fetched. `format.pretty` from the repository is ignored; `status -v`,
+  `--remerge-diff` and `--diff-merges` are rejected.
+- Bot secrets are removed from Claude's environment whatever the letter case of
+  their names.
+- `WEBHOOK_SECRET_TOKEN` values built by repeating a short unit are refused.
+  Deployments using one need a new random token.
+
 ### Fixed
+- HTML session export keeps the label of a link that contains inline code or
+  bold text.
 - A run that the Claude SDK ends with an error, such as reaching the turn limit,
   is now recorded as an error instead of as a successful answer. What the chat
   shows is unchanged.

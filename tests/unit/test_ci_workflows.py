@@ -24,12 +24,31 @@ def test_unrequested_claude_automation_is_removed() -> None:
     assert not (WORKFLOWS / "claude-code-review.yml.disabled").exists()
 
 
-def test_actions_are_pinned_to_full_shas_with_version_comments() -> None:
-    action_pattern = re.compile(r"^\s*uses:\s*(\S+)(?:\s+#\s*(\S+))?\s*$", re.MULTILINE)
+def _load(workflow_path: Path) -> dict:
+    # BaseLoader keeps the "on" key a string instead of the boolean True
+    return yaml.load(workflow_path.read_text(encoding="utf-8"), Loader=yaml.BaseLoader)
 
-    for workflow_path in WORKFLOWS.glob("*.yml"):
+
+def _uses(workflow: dict) -> list:
+    """Every action or reusable workflow referenced, however it is written."""
+    references = []
+    for job in workflow["jobs"].values():
+        for entry in [job, *job.get("steps", [])]:
+            if "uses" in entry:
+                references.append(entry["uses"])
+    return references
+
+
+def test_actions_are_pinned_to_full_shas_with_version_comments() -> None:
+    action_pattern = re.compile(
+        r"^\s*(?:-\s+)?uses:\s*(\S+)(?:\s+#\s*(\S+))?\s*$", re.MULTILINE
+    )
+
+    for workflow_path in WORKFLOWS.glob("*.y*ml"):
         actions = action_pattern.findall(workflow_path.read_text(encoding="utf-8"))
         assert actions, f"No Actions found in {workflow_path.name}"
+        # Nothing may hide from the line pattern (flow style, quoted keys).
+        assert sorted(a for a, _ in actions) == sorted(_uses(_load(workflow_path)))
         for action, version_comment in actions:
             revision = action.rsplit("@", maxsplit=1)[-1]
             assert re.fullmatch(r"[0-9a-f]{40}", revision), action
@@ -57,15 +76,41 @@ def test_ci_runs_for_the_integration_and_review_branches() -> None:
 
 
 def test_workflow_tokens_are_least_privilege() -> None:
-    ci = (WORKFLOWS / "ci.yml").read_text(encoding="utf-8")
-    release = (WORKFLOWS / "release.yml").read_text(encoding="utf-8")
+    job_grants = {
+        "ci.yml": {
+            "osv-scan": {
+                "actions": "read",
+                "contents": "read",
+                "security-events": "write",
+            }
+        },
+        "release.yml": {"release": {"contents": "write"}},
+    }
 
-    assert re.search(r"(?m)^permissions:\n  contents: read$", ci)
-    assert re.search(r"(?m)^permissions:\n  contents: read$", release)
-    assert "contents: write" not in ci
-    assert release.count("contents: write") == 1
-    release_job = release.split("  release:\n", maxsplit=1)[1]
-    assert "    permissions:\n      contents: write" in release_job
+    assert {p.name for p in WORKFLOWS.glob("*.y*ml")} == set(job_grants)
+    for name, expected in job_grants.items():
+        workflow = _load(WORKFLOWS / name)
+        assert workflow["permissions"] == {"contents": "read"}
+        granted = {
+            job_name: job["permissions"]
+            for job_name, job in workflow["jobs"].items()
+            if "permissions" in job
+        }
+        assert granted == expected
+
+
+def test_workflows_never_create_or_move_tags() -> None:
+    for workflow_path in WORKFLOWS.glob("*.y*ml"):
+        workflow = _load(workflow_path)
+        for job in workflow["jobs"].values():
+            for step in job.get("steps", []):
+                script = step.get("run", "").replace("\\\n", " ")
+                assert not re.search(r"\bgit\b.*\b(push|tag|update-ref)\b", script)
+                assert not re.search(r"\bgh\b.*\b(api|release)\b", script)
+                tag_name = step.get("with", {}).get("tag_name")
+                assert tag_name in (None, "${{ github.ref_name }}")
+        text = workflow_path.read_text(encoding="utf-8")
+        assert "latest" not in text.replace("ubuntu-latest", "")
 
 
 def test_checkouts_do_not_persist_unused_credentials() -> None:

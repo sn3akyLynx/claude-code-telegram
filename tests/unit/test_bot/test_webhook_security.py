@@ -50,6 +50,60 @@ def test_webhook_mode_rejects_static_or_default_secret_tokens(tmp_path, secret):
         )
 
 
+@pytest.mark.parametrize(
+    "secret",
+    [
+        "changeme" * 4,
+        "ChangeMe" * 2 + "changeme" * 2,
+        "secret-" * 5,
+        "ab" * 16,
+        "0123456789abcdef" * 2,
+        "changeme" * 4 + "chan",
+    ],
+)
+def test_webhook_secret_built_by_repetition_is_rejected(tmp_path, secret):
+    with pytest.raises(ValidationError, match="WEBHOOK_SECRET_TOKEN.*random"):
+        make_settings(
+            tmp_path,
+            webhook_url="https://bot.example.test/telegram",
+            webhook_secret_token=secret,
+        )
+
+
+def test_webhook_secret_minimum_length_is_32(tmp_path):
+    token = secrets.token_hex(16)
+    values = {"webhook_url": "https://bot.example.test/telegram"}
+
+    with pytest.raises(ValidationError, match="at least 32"):
+        make_settings(tmp_path, webhook_secret_token=token[:31], **values)
+
+    settings = make_settings(tmp_path, webhook_secret_token=token, **values)
+    assert settings.webhook_secret_token_str == token
+
+
+async def test_start_listens_on_the_configured_address(tmp_path):
+    settings = make_settings(
+        tmp_path,
+        webhook_url="https://bot.example.test/telegram",
+        webhook_secret_token=TEST_SECRET,
+        webhook_listen="localhost",
+    )
+    bot = ClaudeCodeBot(settings, {})
+    bot.initialize = AsyncMock()
+    bot.app = MagicMock()
+    bot.app.initialize = AsyncMock()
+    bot.app.start = AsyncMock()
+
+    async def finish_webhook_start(**kwargs):
+        bot.is_running = False
+
+    bot.app.updater.start_webhook = AsyncMock(side_effect=finish_webhook_start)
+
+    await bot.start()
+
+    assert bot.app.updater.start_webhook.await_args.kwargs["listen"] == "localhost"
+
+
 def test_webhook_listener_defaults_to_loopback(tmp_path):
     """Webhook delivery is local-only unless the operator explicitly exposes it."""
     settings = make_settings(
@@ -61,7 +115,7 @@ def test_webhook_listener_defaults_to_loopback(tmp_path):
     assert settings.webhook_listen == "127.0.0.1"
 
 
-@pytest.mark.parametrize("secret", [TEST_SECRET + "!", "A1" * 129])
+@pytest.mark.parametrize("secret", [TEST_SECRET + "!", secrets.token_hex(129)])
 def test_webhook_secret_matches_telegram_token_contract(tmp_path, secret):
     """Secrets use Telegram's allowed alphabet and 256-character maximum."""
     with pytest.raises(ValidationError, match="WEBHOOK_SECRET_TOKEN.*1-256"):

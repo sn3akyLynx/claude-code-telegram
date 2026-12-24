@@ -228,6 +228,27 @@ class TestFacadeModes:
         assert await gate("X", {"a": 1}) == (False, "Tool not allowed: X")
         monitor.validate_tool_call.assert_awaited_once_with("X", {"a": 1}, tmp_path, 7)
 
+    async def test_enforce_keeps_the_gate_on_the_resume_retry(self, tmp_path):
+        cfg = _settings(tmp_path, tool_validation_mode="enforce")
+        facade, sdk, _ = self._facade(cfg)
+        response = sdk.execute_command.return_value
+        await facade.run_command("p", tmp_path, user_id=7)
+        sdk.execute_command.reset_mock()
+        sdk.execute_command.side_effect = [
+            Exception("No conversation found with session ID"),
+            response,
+        ]
+
+        await facade.run_command("p", tmp_path, user_id=7)
+
+        first, retry = sdk.execute_command.await_args_list
+        assert first.kwargs["session_id"] and retry.kwargs["session_id"] is None
+        assert retry.kwargs["tool_gate"] is not None
+        assert await retry.kwargs["tool_gate"]("X", {}) == (
+            False,
+            "Tool not allowed: X",
+        )
+
     async def test_observe_passes_no_gate(self, tmp_path):
         cfg = _settings(tmp_path)
         facade, sdk, _ = self._facade(cfg)

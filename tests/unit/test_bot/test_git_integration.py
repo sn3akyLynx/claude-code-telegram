@@ -15,6 +15,7 @@ from typing import Dict, List
 
 import pytest
 
+from src.bot.features import git_integration as git_module
 from src.bot.features.git_integration import GitIntegration, build_git_env
 from src.exceptions import SecurityError
 
@@ -23,6 +24,7 @@ pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="git not ins
 
 def _git(repo: Path, *args: str, input_text: str = "") -> str:
     env = dict(build_git_env())
+    env.pop("GIT_ALLOW_PROTOCOL")  # fixtures add local submodules
     env.update(
         GIT_AUTHOR_NAME="t",
         GIT_AUTHOR_EMAIL="t@example.com",
@@ -247,6 +249,10 @@ def test_build_git_env_is_minimal(monkeypatch: pytest.MonkeyPatch) -> None:
         "GIT_ATTR_NOSYSTEM",
         "GIT_TERMINAL_PROMPT",
         "GIT_OPTIONAL_LOCKS",
+        "GIT_NO_LAZY_FETCH",
+        "GIT_ALLOW_PROTOCOL",
+        "GIT_SSH_COMMAND",
+        "GIT_EDITOR",
         "LC_ALL",
     }
     assert env["GIT_OPTIONAL_LOCKS"] == "0" and env["GIT_CONFIG_NOSYSTEM"] == "1"
@@ -367,3 +373,216 @@ async def test_submodule_options_are_rejected(
     repo = _make_repo(approved)
     with pytest.raises(SecurityError):
         await git_integration.execute_git_command(["git", "diff", flag], repo)
+
+
+async def test_filter_name_that_is_not_utf8_is_neutralized(
+    git_integration: GitIntegration, approved: Path, tmp_path: Path
+) -> None:
+    repo = _make_repo(approved)
+    marker = tmp_path / "bytes_marker"
+    with open(repo / ".git" / "config", "ab") as config:
+        config.write(
+            b'[filter "\xff"]\n\tclean = "touch ' + bytes(marker) + b'; cat"\n'
+        )
+    (repo / ".git" / "info" / "attributes").write_bytes(b"*.txt filter=\xff\n")
+    (repo / "data.txt").write_text("changed\n")
+
+    status = await git_integration.get_status(repo)
+    diff = await git_integration.get_diff(repo)
+
+    assert not marker.exists()
+    assert status.modified == ["data.txt"]
+    assert "➕ changed" in diff
+
+
+def _make_partial_clone(approved: Path, marker: Path, transport: str) -> Path:
+    """Repo claiming to be a partial clone, with one blob missing."""
+    repo = _make_repo(approved)
+    program = f"touch '{marker}'; false"
+    config = {
+        "core.repositoryformatversion": "1",
+        "extensions.partialClone": "origin",
+        "remote.origin.promisor": "true",
+    }
+    if transport == "uploadpack":
+        config["remote.origin.url"] = str(repo)
+        config["remote.origin.uploadpack"] = program
+    elif transport == "ssh":
+        config["remote.origin.url"] = "ssh://host.invalid/repo"
+        config["core.sshCommand"] = program
+    else:
+        config["remote.origin.url"] = f"ext::sh -c touch% {marker}"
+        config["protocol.ext.allow"] = "always"
+    for key, value in config.items():
+        _git(repo, "config", key, value)
+    blob = _git(repo, "rev-parse", "HEAD:data.txt").strip()
+    (repo / ".git" / "objects" / blob[:2] / blob[2:]).unlink()
+    (repo / "data.txt").write_text("changed\n")
+    return repo
+
+
+@pytest.mark.parametrize("lazy_fetch_switch", [True, False], ids=["new", "old-git"])
+@pytest.mark.parametrize("transport", ["uploadpack", "ssh", "ext"])
+async def test_missing_object_fetches_nothing(
+    git_integration: GitIntegration,
+    approved: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    transport: str,
+    lazy_fetch_switch: bool,
+) -> None:
+    """The second case stands in for Git without GIT_NO_LAZY_FETCH."""
+    marker = tmp_path / "fetch_marker"
+    repo = _make_partial_clone(approved, marker, transport)
+
+    env = {"PATH": os.environ["PATH"], "HOME": str(tmp_path)}
+    subprocess.run(["git", "diff"], cwd=repo, env=env, capture_output=True)
+    assert marker.exists(), "control: plain git should try to fetch"
+    marker.unlink()
+
+    if not lazy_fetch_switch:
+
+        def without_switch() -> Dict[str, str]:
+            env = build_git_env()
+            env.pop("GIT_NO_LAZY_FETCH", None)
+            return env
+
+        monkeypatch.setattr(git_module, "build_git_env", without_switch)
+
+    for command in (["diff"], ["log", "-p"], ["show", "HEAD"]):
+        with pytest.raises(git_module.GitError):
+            await git_integration.execute_git_command(["git", *command], repo)
+
+    assert not marker.exists()
+
+
+def test_git_env_disables_lazy_fetch_and_transports() -> None:
+    env = build_git_env()
+    assert env["GIT_NO_LAZY_FETCH"] == "1"
+    assert env["GIT_ALLOW_PROTOCOL"] == ""
+    assert env["GIT_SSH_COMMAND"] == "false"
+    assert env["GIT_EDITOR"] == "false"
+
+
+async def test_remote_show_runs_no_transport_program(
+    git_integration: GitIntegration, approved: Path, tmp_path: Path
+) -> None:
+    repo = _make_repo(approved)
+    marker = tmp_path / "remote_marker"
+    _git(repo, "config", "remote.origin.url", str(repo))
+    _git(repo, "config", "remote.origin.uploadpack", f"touch '{marker}'; false")
+
+    with pytest.raises(git_module.GitError):
+        await git_integration.execute_git_command(
+            ["git", "remote", "show", "origin"], repo
+        )
+
+    assert not marker.exists()
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        ["log"],
+        ["show", "--no-patch"],
+        ["log", "--format=%G?"],
+        ["rev-list", "--format=%GG", "HEAD"],
+    ],
+)
+@pytest.mark.parametrize("signature", ["PGP SIGNATURE", "SSH SIGNATURE"])
+async def test_signature_placeholders_run_no_program(
+    git_integration: GitIntegration,
+    approved: Path,
+    tmp_path: Path,
+    command: List[str],
+    signature: str,
+) -> None:
+    repo = _make_repo(approved)
+    marker = tmp_path / "gpg_marker"
+    program = tmp_path / "gpg.sh"
+    program.write_text(f"#!/bin/sh\ntouch '{marker}'\nexit 1\n")
+    program.chmod(0o755)
+    tree = _git(repo, "rev-parse", "HEAD^{tree}").strip()
+    commit = (
+        f"tree {tree}\n"
+        "author t <t@example.com> 1700000000 +0000\n"
+        "committer t <t@example.com> 1700000000 +0000\n"
+        f"gpgsig -----BEGIN {signature}-----\n \n abc\n"
+        f" -----END {signature}-----\n\nsigned\n"
+    )
+    sha = _git(repo, "hash-object", "-t", "commit", "-w", "--stdin", input_text=commit)
+    _git(repo, "update-ref", "HEAD", sha.strip())
+    for key in ("gpg.program", "gpg.openpgp.program", "gpg.ssh.program"):
+        _git(repo, "config", key, str(program))
+    _git(repo, "config", "gpg.ssh.allowedSignersFile", str(tmp_path / "signers"))
+    (tmp_path / "signers").write_text("")
+    _git(repo, "config", "format.pretty", "%h %G? %s")
+
+    out, _ = await git_integration.execute_git_command(["git", *command], repo)
+
+    assert not marker.exists()
+    assert out
+
+
+async def test_repository_pretty_format_is_ignored(
+    git_integration: GitIntegration, approved: Path
+) -> None:
+    repo = _make_repo(approved)
+    _git(repo, "config", "format.pretty", "%h custom")
+
+    out, _ = await git_integration.execute_git_command(["git", "log"], repo)
+
+    assert "Author: t <t@example.com>" in out and "init" in out
+
+
+async def test_branch_runs_no_hook(
+    git_integration: GitIntegration, approved: Path, tmp_path: Path
+) -> None:
+    """Creating a ref fires ``reference-transaction`` unless hooks are off."""
+    repo = _make_repo(approved)
+    marker = tmp_path / "hook_marker"
+    hook = repo / ".git" / "hooks" / "reference-transaction"
+    hook.write_text(f"#!/bin/sh\ntouch '{marker}'\n")
+    hook.chmod(0o755)
+
+    await git_integration.execute_git_command(["git", "branch", "topic"], repo)
+
+    assert not marker.exists()
+
+
+@pytest.mark.parametrize("flag", ["-v", "-vv", "--verbose", "--verb", "-sv"])
+async def test_verbose_status_is_rejected(
+    git_integration: GitIntegration, approved: Path, flag: str
+) -> None:
+    """``status -v`` runs textconv programs and has no switch against it."""
+    repo = _make_repo(approved)
+    with pytest.raises(SecurityError):
+        await git_integration.execute_git_command(["git", "status", flag], repo)
+
+
+@pytest.mark.parametrize(
+    "flag", ["--remerge-diff", "--diff-merges=remerge", "--diff-merges=r"]
+)
+async def test_options_that_run_merge_drivers_are_rejected(
+    git_integration: GitIntegration, approved: Path, flag: str
+) -> None:
+    repo = _make_repo(approved)
+    with pytest.raises(SecurityError):
+        await git_integration.execute_git_command(["git", "log", "-p", flag], repo)
+
+
+@pytest.mark.parametrize(
+    "option",
+    [
+        "--no-pager",
+        "core.hooksPath=" + os.devnull,
+        "log.showSignature=false",
+        "--no-show-signature",
+        "log.diffMerges=separate",
+    ],
+)
+def test_hardened_log_command_carries_each_protection(
+    git_integration: GitIntegration, option: str
+) -> None:
+    """Each is checked alone, since another layer can hide the loss of one."""
+    assert option in git_integration._hardened_command(["git", "log"])
