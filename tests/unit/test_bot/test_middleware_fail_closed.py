@@ -21,7 +21,10 @@ from telegram.ext import ExtBot, TypeHandler
 from src.bot import core
 from src.bot.features.file_handler import FileHandler
 from src.bot.features.image_handler import ImageHandler
+from src.bot.handlers import message
 from src.bot.middleware.best_effort import best_effort
+from src.bot.orchestrator import MessageOrchestrator
+from src.config import create_test_config
 from src.main import quiet_library_loggers
 from src.utils.constants import MAX_FILE_SIZE_BYTES
 from tests.unit.test_bot.test_update_authorization import (  # noqa: F401
@@ -651,12 +654,24 @@ async def test_file_handler_receives_the_download_unaltered(harness, tmp_path, a
 
 
 @pytest.mark.parametrize("agentic", [True, False], ids=["agentic", "classic"])
-async def test_document_stated_too_large_is_not_downloaded(harness, agentic):
-    h = harness(agentic)
-    await h.log_in()
+async def test_handler_does_not_download_a_document_stated_too_large(tmp_path, agentic):
+    """The handler keeps the limit even without the middleware before it."""
+    settings = create_test_config(approved_directory=str(tmp_path))
+    update = MagicMock()
+    update.message.reply_text = AsyncMock()
+    update.message.chat.send_action = AsyncMock()
+    document = update.message.document
+    document.file_name = "notes.txt"
+    document.file_size = MAX_FILE_SIZE_BYTES + 1
+    document.get_file = AsyncMock()
+    context = MagicMock(bot_data={"settings": settings}, user_data={})
+    handler = (
+        MessageOrchestrator(settings, {}).agentic_document
+        if agentic
+        else message.handle_document
+    )
 
-    await upload_document(h, MAX_FILE_SIZE_BYTES + 1)
+    await handler(update, context)
 
-    h.download.assert_not_awaited()
-    h.claude.run_command.assert_not_awaited()
-    assert "too large" in sent_texts(h).lower()
+    document.get_file.assert_not_awaited()
+    assert "too large" in str(update.message.reply_text.await_args).lower()
