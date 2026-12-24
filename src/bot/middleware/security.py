@@ -246,7 +246,7 @@ async def validate_file_upload(
     """Validate file uploads for security."""
 
     filename = getattr(document, "file_name", "unknown")
-    file_size = getattr(document, "file_size", 0)
+    file_size = getattr(document, "file_size", None)
     mime_type = getattr(document, "mime_type", "unknown")
 
     # Validate filename
@@ -274,7 +274,8 @@ async def validate_file_upload(
 
     # Check file size limits
     max_file_size = 10 * 1024 * 1024  # 10MB
-    if file_size > max_file_size:
+    # Telegram may omit the size; the upload handlers then check the download.
+    if file_size is not None and file_size > max_file_size:
         if audit_logger:
             await best_effort(
                 audit_logger.log_security_violation(

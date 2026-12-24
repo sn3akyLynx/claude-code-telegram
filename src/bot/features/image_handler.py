@@ -15,6 +15,7 @@ from typing import Dict, Optional
 from telegram import PhotoSize
 
 from src.config import Settings
+from src.utils.constants import MAX_FILE_SIZE_BYTES, MAX_FILE_SIZE_MB
 
 
 @dataclass
@@ -43,6 +44,9 @@ class ImageHandler:
         # Download image
         file = await photo.get_file()
         image_bytes = await file.download_as_bytearray()
+        # The size on the message is optional; this one is real.
+        if len(image_bytes) > MAX_FILE_SIZE_BYTES:
+            raise ValueError(f"Image too large (max {MAX_FILE_SIZE_MB}MB)")
 
         # Detect image type
         image_type = self._detect_image_type(image_bytes)
