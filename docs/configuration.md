@@ -325,8 +325,21 @@ changing it or installing anything it needs.
 | `openai` | `OPENAI_API_KEY` | `gpt-transcribe` | `poetry install --extras openai` |
 | `local` | whisper.cpp, a model file and ffmpeg | `WHISPER_CPP_MODEL_PATH` | [guide](local-whisper-cpp.md) |
 
-With pip, the extras are `claude-code-telegram[mistral]`, `[openai]`, or
-`[voice]` for both. If the chosen provider lacks its key, extra, program or
+`poetry install --extras voice` installs both SDKs; run these in your checkout.
+For a pip install, name the extra with this fork's git URL and a release tag
+that has it:
+
+```bash
+pip install "claude-code-telegram[mistral] @ git+https://github.com/sn3akyLynx/claude-code-telegram@<tag>"
+```
+
+This project is not on PyPI under that name, so never install it by name alone.
+
+**When you change `VOICE_PROVIDER`, clear or change
+`VOICE_TRANSCRIPTION_MODEL`.** A model set for one provider, such as an
+OpenRouter model id, is sent to the new one, which refuses it.
+
+If the chosen provider lacks its key, extra, program or
 model, a voice note gets the "not set up" reply and the startup log says what is
 missing. The flow is otherwise the same for all four. A provider that reports no
 language leaves it out of the marker; `local` never reports one.

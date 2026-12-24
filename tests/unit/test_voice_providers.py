@@ -258,10 +258,39 @@ async def test_missing_extra_is_not_set_up_and_the_log_names_it(
 
     assert bot.sent == [NOT_SET_UP]
     assert f"poetry install --extras {provider}" in str(logs)
+    assert "pip install" not in str(logs)  # the name is not ours on PyPI
     assert KEY not in str(logs)
 
 
+async def test_mistral_debug_logging_is_silenced(tmp_path, monkeypatch, capsys):
+    """The SDK's own logger would print request bodies with MISTRAL_DEBUG."""
+    monkeypatch.setenv("MISTRAL_DEBUG", "1")
+    sdk = FakeSDK(monkeypatch, "mistral")
+
+    async with bot_for(tmp_path, "mistral"):
+        logger = sdk.constructor.call_args.kwargs["debug_logger"]
+        capsys.readouterr()
+        with capture_logs() as logs:
+            logger.debug("Request body: %s", DETAIL, exc_info=True)
+
+    assert logs == []
+    assert DETAIL not in "".join(capsys.readouterr())
+
+
 # --- Local whisper.cpp ---
+
+
+async def assert_stops(pid_file: Path) -> None:
+    """The process whose PID is in the file ends soon; a zombie has ended."""
+    status = Path(f"/proc/{int(pid_file.read_text())}/status")
+    async with asyncio.timeout(5):
+        while True:
+            try:
+                if "State:\tZ" in status.read_text():
+                    return
+            except (FileNotFoundError, ProcessLookupError):
+                return
+            await asyncio.sleep(0.01)
 
 
 class Local:
@@ -442,18 +471,36 @@ async def test_cancelled_local_transcription_leaves_nothing_behind(
         while not (child.exists() and child.read_text().strip()):
             await asyncio.sleep(0.01)
     task.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await task
+    # Killing the script alone would leave this waiting for its child.
+    done, _ = await asyncio.wait({task}, timeout=5)
+    assert done and task.cancelled()
 
     local.assert_gone("whisper-cli")
-    async with asyncio.timeout(5):  # the orphan is reaped by init
-        while Path(f"/proc/{int(child.read_text())}").exists():
-            if (
-                "State:\tZ"
-                in Path(f"/proc/{int(child.read_text())}/status").read_text()
-            ):
-                break
-            await asyncio.sleep(0.01)
+    await assert_stops(child)
+    assert list(local.scratch.iterdir()) == []
+
+
+@pytest.mark.parametrize(
+    "output, reply",
+    [("", FAILED), (">/dev/null", ANSWER)],
+    ids=["holds-the-output", "lets-go-of-it"],
+)
+async def test_child_left_by_a_finished_program_is_stopped(
+    tmp_path, monkeypatch, output, reply
+):
+    monkeypatch.setattr("src.voice.whisper_cpp.SUBPROCESS_TIMEOUT_SECONDS", 0.5)
+    child = tmp_path / "record" / "child.pid"
+    local = Local(
+        tmp_path,
+        monkeypatch,
+        whisper=f"sleep 20 {output} &\necho $! > {child}\necho text\nexit 0",
+    )
+
+    async with local.bot(tmp_path) as bot:
+        await asyncio.wait_for(bot.send_voice(), 5)
+
+    assert bot.sent[-1] == reply
+    await assert_stops(child)
     assert list(local.scratch.iterdir()) == []
 
 
@@ -524,6 +571,16 @@ def test_voice_provider_setting(tmp_path, value, provider):
     )
 
     assert settings.voice_provider == provider
+
+
+def test_blank_model_setting_means_the_providers_default(tmp_path):
+    settings = create_test_config(
+        approved_directory=str(tmp_path),
+        voice_provider="openai",
+        voice_transcription_model="  \t ",
+    )
+
+    assert settings.resolved_voice_transcription_model == "gpt-transcribe"
 
 
 def test_unknown_voice_provider_stops_startup(tmp_path):

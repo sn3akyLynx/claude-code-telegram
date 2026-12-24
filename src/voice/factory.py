@@ -65,8 +65,8 @@ def _create_sdk_transcriber(
         _not_set_up(
             provider,
             f"the '{provider}' extra is not installed "
-            f"(poetry install --extras {provider}, "
-            f'or pip install "claude-code-telegram[{provider}]")',
+            f"(in the checkout: poetry install --extras {provider}; "
+            "for other installs see docs/configuration.md)",
         )
         return None
 

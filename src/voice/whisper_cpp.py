@@ -97,8 +97,8 @@ async def _run(name: str, *command: str) -> bytes:
     """Run a program without a shell and return what it printed.
 
     Its error output is discarded, as it can quote the audio's content. It is
-    killed and reaped, with any process it started, if it takes too long or the
-    caller is cancelled.
+    reaped, and nothing it started outlives this call, also when it takes too
+    long or the caller is cancelled.
     """
     environment: Dict[str, str] = {
         key: os.environ[key] for key in _ENVIRONMENT if key in os.environ
@@ -123,11 +123,13 @@ async def _run(name: str, *command: str) -> bytes:
     except TimeoutError:
         raise TranscriptionError(f"{name} timed out") from None
     finally:
+        # Also after the program has exited: what it started may still run. The
+        # group is its own, and Linux does not reuse its ID while it has members.
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass  # nothing left
         if process.returncode is None:
-            try:
-                os.killpg(process.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
             await process.wait()
 
     if process.returncode != 0:
