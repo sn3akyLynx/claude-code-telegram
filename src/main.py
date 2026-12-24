@@ -39,6 +39,7 @@ from src.security.rate_limiter import RateLimiter
 from src.security.validators import SecurityValidator
 from src.storage.facade import Storage
 from src.storage.session_storage import SQLiteSessionStorage
+from src.utils.redaction import BotTokenRedactingFormatter
 from src.voice import create_synthesizer, create_transcriber
 
 
@@ -47,12 +48,16 @@ def quiet_library_loggers() -> None:
 
     httpx logs each request URL, and Telegram URLs contain the bot token. Below
     INFO, python-telegram-bot logs that token and message texts, and aiosqlite
-    logs query parameters.
+    logs query parameters. Errors can still carry a URL, so bot tokens are also
+    removed from everything the root handlers write.
     """
     for name in ("httpx", "httpcore"):
         logging.getLogger(name).setLevel(logging.WARNING)
     for name in ("telegram", "aiosqlite"):
         logging.getLogger(name).setLevel(logging.INFO)
+    for handler in logging.getLogger().handlers:
+        inner = handler.formatter or logging.Formatter()
+        handler.setFormatter(BotTokenRedactingFormatter(inner))
 
 
 def setup_logging(debug: bool = False) -> None:

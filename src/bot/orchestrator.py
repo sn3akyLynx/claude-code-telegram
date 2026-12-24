@@ -34,7 +34,7 @@ from ..claude.exceptions import ClaudeToolValidationError
 from ..claude.sdk_integration import StreamUpdate
 from ..config.settings import Settings
 from ..projects import PrivateTopicsUnavailableError
-from ..utils.constants import SAFE_MESSAGE_LENGTH
+from ..utils.constants import MAX_FILE_SIZE_MB, SAFE_MESSAGE_LENGTH
 from ..utils.redaction import redact_secrets as _redact_secrets
 from ..utils.redaction import remove_secrets
 from ..voice import (
@@ -46,6 +46,7 @@ from ..voice import (
     mp3_duration,
     voice_marker,
 )
+from .features.image_handler import ImageTooLargeError
 from .utils.html_format import escape_html
 
 logger = structlog.get_logger()
@@ -1240,19 +1241,20 @@ class MessageOrchestrator:
                 await update.message.reply_text(f"File rejected: {error}")
                 return
 
-        # Size check. Telegram may omit the size: download to learn it.
+        # Size check. The stated size is optional and unverified, so the limit
+        # also applies to what is downloaded.
         max_size = 10 * 1024 * 1024
         file_size = document.file_size
-        downloaded: Optional[bytearray] = None
-        if file_size is None:
+        file_bytes = bytearray()
+        if file_size is None or file_size <= max_size:
             try:
                 file = await document.get_file()
-                downloaded = await file.download_as_bytearray()
+                file_bytes = await file.download_as_bytearray()
             except Exception as e:
                 logger.warning("Document download failed", error_type=type(e).__name__)
                 await update.message.reply_text("Could not download the file.")
                 return
-            file_size = len(downloaded)
+            file_size = len(file_bytes)
         if file_size > max_size:
             await update.message.reply_text(
                 f"File too large ({file_size / 1024 / 1024:.1f}MB). Max: 10MB."
@@ -1274,16 +1276,13 @@ class MessageOrchestrator:
                     document,
                     user_id,
                     update.message.caption or "Please review this file:",
+                    content=file_bytes,
                 )
                 prompt = processed_file.prompt
             except Exception:
                 file_handler = None
 
         if not file_handler:
-            file_bytes = downloaded
-            if file_bytes is None:
-                file = await document.get_file()
-                file_bytes = await file.download_as_bytearray()
             try:
                 content = file_bytes.decode("utf-8")
                 if len(content) > 50000:
@@ -1388,12 +1387,23 @@ class MessageOrchestrator:
         await chat.send_action("typing")
         progress_msg = await update.message.reply_text("Working...")
 
+        # Download errors can quote the file URL, which holds the bot token.
         try:
             photo = update.message.photo[-1]
             processed_image = await image_handler.process_image(
                 photo, update.message.caption
             )
+        except ImageTooLargeError:
+            await progress_msg.edit_text(f"Image too large (max {MAX_FILE_SIZE_MB}MB).")
+            return
+        except Exception as e:
+            logger.error(
+                "Photo download failed", error_type=type(e).__name__, user_id=user_id
+            )
+            await progress_msg.edit_text("Could not download or process the image.")
+            return
 
+        try:
             claude_integration = context.bot_data.get("claude_integration")
             if not claude_integration:
                 await progress_msg.edit_text(

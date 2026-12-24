@@ -18,6 +18,10 @@ from src.config import Settings
 from src.utils.constants import MAX_FILE_SIZE_BYTES, MAX_FILE_SIZE_MB
 
 
+class ImageTooLargeError(ValueError):
+    """The downloaded image is over the size limit."""
+
+
 @dataclass
 class ProcessedImage:
     """Processed image result"""
@@ -46,7 +50,7 @@ class ImageHandler:
         image_bytes = await file.download_as_bytearray()
         # The size on the message is optional; this one is real.
         if len(image_bytes) > MAX_FILE_SIZE_BYTES:
-            raise ValueError(f"Image too large (max {MAX_FILE_SIZE_MB}MB)")
+            raise ImageTooLargeError(f"Image too large (max {MAX_FILE_SIZE_MB}MB)")
 
         # Detect image type
         image_type = self._detect_image_type(image_bytes)

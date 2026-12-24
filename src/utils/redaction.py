@@ -8,6 +8,7 @@ so no pattern can stop another from matching by changing the text first.
 """
 
 import base64
+import logging
 import re
 from typing import Iterator, List, Optional, Tuple
 
@@ -99,6 +100,35 @@ _SECRET_PATTERNS: List[re.Pattern[str]] = [
     # in prose this runs from any URL with a port to a later "@".
     re.compile(_USER + r"(?P<spaced>[^@\n]{4,200})(@)"),
 ]
+
+# Bot tokens as they reach logs: in full, or after "/bot" in any length, with
+# the colon possibly percent-encoded.
+_COLON = r"(?::|%(?:25)*3[Aa])"
+_BOT_TOKEN_IN_LOG = re.compile(
+    r"(?<=bot)\d+" + _COLON + r"[A-Za-z0-9_-]+"
+    r"|(?<!\d)\d{8,10}" + _COLON + r"[A-Za-z0-9_-]{35,}"
+)
+
+
+def redact_bot_tokens(text: str) -> str:
+    """Replace Telegram bot tokens, leaving the rest of the text as it is."""
+    return _BOT_TOKEN_IN_LOG.sub("***", text)
+
+
+class BotTokenRedactingFormatter(logging.Formatter):
+    """Remove bot tokens from whatever another formatter produces.
+
+    Working on the finished line covers messages, arguments and tracebacks of
+    every logger, including those of libraries.
+    """
+
+    def __init__(self, inner: logging.Formatter) -> None:
+        super().__init__()
+        self._inner = inner
+
+    def format(self, record: logging.LogRecord) -> str:
+        return redact_bot_tokens(self._inner.format(record))
+
 
 # Longer than any marker, such as "WEBHOOK_SECRET=" or "-----BEGIN ".
 _MARKER_LENGTH = 24
