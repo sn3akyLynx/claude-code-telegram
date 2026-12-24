@@ -33,6 +33,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Pre-release support (`-rc`, `-beta`, `-alpha` tags)
 
 ### Security
+- Telegram bot tokens are removed from error text in chat replies and audit
+  records. Token recognition also covers longer bot IDs and a colon written as
+  an HTML or JSON escape.
 - `/git`: a filter driver with an empty name (`[filter ""]`) is switched off
   like any other. `git describe --dirty`/`--broken` are rejected, as they run a
   submodule's programs.

@@ -22,6 +22,7 @@ from telegram.ext import (
 
 from ..config.settings import Settings
 from ..exceptions import ClaudeCodeTelegramError
+from ..utils.redaction import error_text
 from .features.registry import FeatureRegistry
 from .orchestrator import MessageOrchestrator
 
@@ -305,7 +306,7 @@ class ClaudeCodeBot:
                 await audit_logger.log_security_violation(
                     user_id=update.effective_user.id,
                     violation_type="system_error",
-                    details=f"Error type: {error_type.__name__}, Message: {str(error)}",
+                    details=f"Error type: {error_type.__name__}, Message: {error_text(error)}",
                     severity="medium",
                 )
             except Exception:
@@ -333,7 +334,7 @@ class ClaudeCodeBot:
             }
         except Exception as e:
             logger.error("Failed to get bot info", error=str(e))
-            return {"status": "error", "error": str(e)}
+            return {"status": "error", "error": error_text(e)}
 
     async def health_check(self) -> bool:
         """Perform health check."""

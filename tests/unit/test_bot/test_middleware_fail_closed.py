@@ -21,7 +21,10 @@ from telegram.ext import ExtBot, TypeHandler
 from src.bot import core
 from src.bot.features.file_handler import FileHandler
 from src.bot.features.image_handler import ImageHandler
+from src.bot.handlers import message
 from src.bot.middleware.best_effort import best_effort
+from src.bot.orchestrator import MessageOrchestrator
+from src.config import create_test_config
 from src.main import quiet_library_loggers
 from src.utils.constants import MAX_FILE_SIZE_BYTES
 from tests.unit.test_bot.test_update_authorization import (  # noqa: F401
@@ -634,3 +637,41 @@ def test_logging_output_never_holds_a_bot_token(monkeypatch, shown):
     assert "ValueError: raised for" in out
     for secret in (TOKEN.split(":")[1], "AAH-abc", "short-token"):
         assert secret not in out
+
+
+@pytest.mark.parametrize("agentic", [True, False], ids=["agentic", "classic"])
+async def test_file_handler_receives_the_download_unaltered(harness, tmp_path, agentic):
+    h = harness(agentic)
+    await h.log_in()
+    use_file_handler(h, tmp_path)
+    content = "first line\nsecond line\nEND"
+    serve_file(h, content.encode())
+
+    await upload_document(h)
+
+    prompt = h.claude.run_command.await_args.kwargs["prompt"]
+    assert prompt.endswith(f"notes.txt\n\n{content}")
+
+
+@pytest.mark.parametrize("agentic", [True, False], ids=["agentic", "classic"])
+async def test_handler_does_not_download_a_document_stated_too_large(tmp_path, agentic):
+    """The handler keeps the limit even without the middleware before it."""
+    settings = create_test_config(approved_directory=str(tmp_path))
+    update = MagicMock()
+    update.message.reply_text = AsyncMock()
+    update.message.chat.send_action = AsyncMock()
+    document = update.message.document
+    document.file_name = "notes.txt"
+    document.file_size = MAX_FILE_SIZE_BYTES + 1
+    document.get_file = AsyncMock()
+    context = MagicMock(bot_data={"settings": settings}, user_data={})
+    handler = (
+        MessageOrchestrator(settings, {}).agentic_document
+        if agentic
+        else message.handle_document
+    )
+
+    await handler(update, context)
+
+    document.get_file.assert_not_awaited()
+    assert "too large" in str(update.message.reply_text.await_args).lower()

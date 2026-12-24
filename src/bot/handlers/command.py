@@ -12,6 +12,7 @@ from ...config.settings import Settings
 from ...projects import PrivateTopicsUnavailableError, load_project_registry
 from ...security.audit import AuditLogger
 from ...security.validators import SecurityValidator
+from ...utils.redaction import error_text
 from ..utils.html_format import escape_html
 
 logger = structlog.get_logger()
@@ -103,7 +104,7 @@ async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         except Exception as e:
             sync_section = (
                 "\n\n⚠️ <b>Topic Sync Warning</b>\n"
-                f"{escape_html(str(e))}\n\n"
+                f"{escape_html(error_text(e))}\n\n"
                 "Run <code>/sync_threads</code> to retry."
             )
 
@@ -294,7 +295,7 @@ async def sync_threads(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
             await audit_logger.log_command(user_id, "sync_threads", [], False)
     except Exception as e:
         await status_msg.edit_text(
-            f"❌ <b>Project topic sync failed</b>\n\n{escape_html(str(e))}",
+            f"❌ <b>Project topic sync failed</b>\n\n{escape_html(error_text(e))}",
             parse_mode="HTML",
         )
         if audit_logger:
@@ -470,7 +471,7 @@ async def continue_session(update: Update, context: ContextTypes.DEFAULT_TYPE) -
             )
 
     except Exception as e:
-        error_msg = str(e)
+        error_msg = error_text(e)
         logger.error("Error in continue command", error=error_msg, user_id=user_id)
 
         # Delete status message if it exists
@@ -484,7 +485,7 @@ async def continue_session(update: Update, context: ContextTypes.DEFAULT_TYPE) -
         await update.message.reply_text(
             f"❌ <b>Error Continuing Session</b>\n\n"
             f"An error occurred while trying to continue your session:\n\n"
-            f"<code>{error_msg}</code>\n\n"
+            f"<code>{escape_html(error_msg)}</code>\n\n"
             f"<b>Suggestions:</b>\n"
             f"• Try starting a new session with <code>/new</code>\n"
             f"• Check your session status with <code>/status</code>\n"
@@ -587,7 +588,7 @@ async def list_files(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
             await audit_logger.log_command(user_id, "ls", [], True)
 
     except Exception as e:
-        error_msg = f"❌ Error listing directory: {str(e)}"
+        error_msg = f"❌ Error listing directory: {error_text(e)}"
         await update.message.reply_text(error_msg)
 
         # Log failed command
@@ -721,7 +722,9 @@ async def change_directory(update: Update, context: ContextTypes.DEFAULT_TYPE) -
             await audit_logger.log_command(user_id, "cd", [target_path], True)
 
     except Exception as e:
-        error_msg = f"❌ <b>Error changing directory</b>\n\n{str(e)}"
+        error_msg = (
+            f"❌ <b>Error changing directory</b>\n\n{escape_html(error_text(e))}"
+        )
         await update.message.reply_text(error_msg, parse_mode="HTML")
 
         # Log failed command
@@ -853,7 +856,7 @@ async def show_projects(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         )
 
     except Exception as e:
-        await update.message.reply_text(f"❌ Error loading projects: {str(e)}")
+        await update.message.reply_text(f"❌ Error loading projects: {error_text(e)}")
         logger.error("Error in show_projects command", error=str(e))
 
 
@@ -1126,7 +1129,9 @@ async def quick_actions(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         )
 
     except Exception as e:
-        await update.message.reply_text(f"❌ <b>Error Loading Actions</b>\n\n{str(e)}")
+        await update.message.reply_text(
+            f"❌ <b>Error Loading Actions</b>\n\n{escape_html(error_text(e))}"
+        )
         logger.error("Error in quick_actions command", error=str(e), user_id=user_id)
 
 
@@ -1217,7 +1222,9 @@ async def git_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         )
 
     except Exception as e:
-        await update.message.reply_text(f"❌ <b>Git Error</b>\n\n{str(e)}")
+        await update.message.reply_text(
+            f"❌ <b>Git Error</b>\n\n{escape_html(error_text(e))}"
+        )
         logger.error("Error in git_command", error=str(e), user_id=user_id)
 
 
