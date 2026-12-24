@@ -5,6 +5,7 @@ from typing import Any, Callable, Dict
 import structlog
 
 from ..utils.html_format import escape_html
+from .best_effort import best_effort
 
 logger = structlog.get_logger()
 
@@ -37,8 +38,7 @@ async def security_middleware(
 
     if not security_validator:
         logger.error("Security validator not available in middleware context")
-        # Continue without validation (log error but don't block)
-        return await handler(event, data)
+        return  # An unvalidated request is not an allowed one
 
     # In agentic mode, user text is a prompt to Claude — not a command.
     # Skip input validation so natural conversation (backticks, paths, etc.) works.
@@ -134,12 +134,15 @@ async def validate_message_content(
     for pattern in dangerous_patterns:
         if re.search(pattern, text, re.IGNORECASE):
             if audit_logger:
-                await audit_logger.log_security_violation(
-                    user_id=user_id,
-                    violation_type="command_injection_attempt",
-                    details=f"Dangerous pattern detected: {pattern}",
-                    severity="high",
-                    attempted_action="message_send",
+                await best_effort(
+                    audit_logger.log_security_violation(
+                        user_id=user_id,
+                        violation_type="command_injection_attempt",
+                        details=f"Dangerous pattern detected: {pattern}",
+                        severity="high",
+                        attempted_action="message_send",
+                    ),
+                    "audit_security_violation",
                 )
 
             logger.warning(
@@ -164,12 +167,15 @@ async def validate_message_content(
     for pattern in path_traversal_patterns:
         if re.search(pattern, text):
             if audit_logger:
-                await audit_logger.log_security_violation(
-                    user_id=user_id,
-                    violation_type="path_traversal_attempt",
-                    details=f"Path traversal pattern detected: {pattern}",
-                    severity="high",
-                    attempted_action="message_send",
+                await best_effort(
+                    audit_logger.log_security_violation(
+                        user_id=user_id,
+                        violation_type="path_traversal_attempt",
+                        details=f"Path traversal pattern detected: {pattern}",
+                        severity="high",
+                        attempted_action="message_send",
+                    ),
+                    "audit_security_violation",
                 )
 
             logger.warning(
@@ -194,12 +200,15 @@ async def validate_message_content(
     for pattern in suspicious_patterns:
         if re.search(pattern, text, re.IGNORECASE):
             if audit_logger:
-                await audit_logger.log_security_violation(
-                    user_id=user_id,
-                    violation_type="suspicious_url",
-                    details=f"Suspicious URL pattern detected: {pattern}",
-                    severity="medium",
-                    attempted_action="message_send",
+                await best_effort(
+                    audit_logger.log_security_violation(
+                        user_id=user_id,
+                        violation_type="suspicious_url",
+                        details=f"Suspicious URL pattern detected: {pattern}",
+                        severity="medium",
+                        attempted_action="message_send",
+                    ),
+                    "audit_security_violation",
                 )
 
             logger.warning("Suspicious URL detected", user_id=user_id, pattern=pattern)
@@ -209,12 +218,15 @@ async def validate_message_content(
     sanitized = security_validator.sanitize_command_input(text)
     if len(sanitized) < len(text) * 0.5:  # More than 50% removed
         if audit_logger:
-            await audit_logger.log_security_violation(
-                user_id=user_id,
-                violation_type="excessive_sanitization",
-                details="More than 50% of content was dangerous",
-                severity="medium",
-                attempted_action="message_send",
+            await best_effort(
+                audit_logger.log_security_violation(
+                    user_id=user_id,
+                    violation_type="excessive_sanitization",
+                    details="More than 50% of content was dangerous",
+                    severity="medium",
+                    attempted_action="message_send",
+                ),
+                "audit_security_violation",
             )
 
         logger.warning(
@@ -241,12 +253,15 @@ async def validate_file_upload(
     is_valid, error_message = security_validator.validate_filename(filename)
     if not is_valid:
         if audit_logger:
-            await audit_logger.log_security_violation(
-                user_id=user_id,
-                violation_type="dangerous_filename",
-                details=f"Filename validation failed: {error_message}",
-                severity="medium",
-                attempted_action="file_upload",
+            await best_effort(
+                audit_logger.log_security_violation(
+                    user_id=user_id,
+                    violation_type="dangerous_filename",
+                    details=f"Filename validation failed: {error_message}",
+                    severity="medium",
+                    attempted_action="file_upload",
+                ),
+                "audit_security_violation",
             )
 
         logger.warning(
@@ -261,12 +276,15 @@ async def validate_file_upload(
     max_file_size = 10 * 1024 * 1024  # 10MB
     if file_size > max_file_size:
         if audit_logger:
-            await audit_logger.log_security_violation(
-                user_id=user_id,
-                violation_type="file_too_large",
-                details=f"File size {file_size} exceeds limit {max_file_size}",
-                severity="low",
-                attempted_action="file_upload",
+            await best_effort(
+                audit_logger.log_security_violation(
+                    user_id=user_id,
+                    violation_type="file_too_large",
+                    details=f"File size {file_size} exceeds limit {max_file_size}",
+                    severity="low",
+                    attempted_action="file_upload",
+                ),
+                "audit_security_violation",
             )
 
         return False, f"File too large. Maximum size: {max_file_size // (1024*1024)}MB"
@@ -284,12 +302,15 @@ async def validate_file_upload(
 
     if mime_type in dangerous_mime_types:
         if audit_logger:
-            await audit_logger.log_security_violation(
-                user_id=user_id,
-                violation_type="dangerous_mime_type",
-                details=f"Dangerous MIME type: {mime_type}",
-                severity="high",
-                attempted_action="file_upload",
+            await best_effort(
+                audit_logger.log_security_violation(
+                    user_id=user_id,
+                    violation_type="dangerous_mime_type",
+                    details=f"Dangerous MIME type: {mime_type}",
+                    severity="high",
+                    attempted_action="file_upload",
+                ),
+                "audit_security_violation",
             )
 
         logger.warning(
@@ -302,12 +323,15 @@ async def validate_file_upload(
 
     # Log successful file validation
     if audit_logger:
-        await audit_logger.log_file_access(
-            user_id=user_id,
-            file_path=filename,
-            action="upload_validated",
-            success=True,
-            file_size=file_size,
+        await best_effort(
+            audit_logger.log_file_access(
+                user_id=user_id,
+                file_path=filename,
+                action="upload_validated",
+                success=True,
+                file_size=file_size,
+            ),
+            "audit_file_access",
         )
 
     logger.info(
