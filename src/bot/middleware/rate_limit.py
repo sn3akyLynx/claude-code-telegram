@@ -4,6 +4,8 @@ from typing import Any, Callable, Dict
 
 import structlog
 
+from .best_effort import best_effort
+
 logger = structlog.get_logger()
 
 
@@ -35,8 +37,7 @@ async def rate_limit_middleware(
 
     if not rate_limiter:
         logger.error("Rate limiter not available in middleware context")
-        # Don't block on missing rate limiter - this could be a config issue
-        return await handler(event, data)
+        return  # An unchecked request is not an allowed one
 
     # Estimate cost based on message content and type
     estimated_cost = estimate_message_cost(event)
@@ -57,11 +58,14 @@ async def rate_limit_middleware(
 
         # Log rate limit violation
         if audit_logger:
-            await audit_logger.log_rate_limit_exceeded(
-                user_id=user_id,
-                limit_type="combined",
-                current_usage=0,  # Would need to extract from rate_limiter
-                limit_value=0,  # Would need to extract from rate_limiter
+            await best_effort(
+                audit_logger.log_rate_limit_exceeded(
+                    user_id=user_id,
+                    limit_type="combined",
+                    current_usage=0,  # Would need to extract from rate_limiter
+                    limit_value=0,  # Would need to extract from rate_limiter
+                ),
+                "audit_rate_limit",
             )
 
         # Send user-friendly rate limit message

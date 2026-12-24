@@ -5,6 +5,8 @@ from typing import Any, Callable, Dict
 
 import structlog
 
+from .best_effort import best_effort
+
 logger = structlog.get_logger()
 
 
@@ -66,11 +68,14 @@ async def auth_middleware(handler: Callable, event: Any, data: Dict[str, Any]) -
 
     # Log authentication attempt
     if audit_logger:
-        await audit_logger.log_auth_attempt(
-            user_id=user_id,
-            success=authentication_successful,
-            method="automatic",
-            reason="message_received",
+        await best_effort(
+            audit_logger.log_auth_attempt(
+                user_id=user_id,
+                success=authentication_successful,
+                method="automatic",
+                reason="message_received",
+            ),
+            "audit_auth_attempt",
         )
 
     if authentication_successful:
@@ -84,9 +89,12 @@ async def auth_middleware(handler: Callable, event: Any, data: Dict[str, Any]) -
 
         # Welcome message for new session
         if event.effective_message:
-            await event.effective_message.reply_text(
-                f"🔓 Welcome! You are now authenticated.\n"
-                f"Session started at {datetime.now(UTC).strftime('%H:%M:%S UTC')}"
+            await best_effort(
+                event.effective_message.reply_text(
+                    f"🔓 Welcome! You are now authenticated.\n"
+                    f"Session started at {datetime.now(UTC).strftime('%H:%M:%S UTC')}"
+                ),
+                "welcome_message",
             )
 
         # Continue to handler
