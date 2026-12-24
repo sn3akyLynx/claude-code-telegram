@@ -131,6 +131,13 @@ def test_secret_is_dropped_from_speech_and_tool_progress(command):
     assert KEY not in redact_secrets(command)
 
 
+def test_password_starting_with_a_number_is_not_taken_for_a_port():
+    command = "postgres://u:2024Summer!@h"
+
+    assert "2024Summer!" not in remove_secrets(command)
+    assert "2024Summer!" not in redact_secrets(command)
+
+
 def test_password_with_a_space_is_hidden_in_tool_progress_only():
     command = f"mysql://root:pa {KEY}@db"
 

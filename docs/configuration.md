@@ -111,7 +111,8 @@ cannot remove inherited ones. The bot therefore removes its own secrets from
 `os.environ` when `ClaudeSDKManager` is created and again before every
 command (`src/security/env_isolation.py`): `TELEGRAM_BOT_TOKEN`,
 `WEBHOOK_SECRET_TOKEN`, `GITHUB_WEBHOOK_SECRET`, `WEBHOOK_API_SECRET`,
-`AUTH_TOKEN_SECRET` and `OPENROUTER_API_KEY`. The list is derived from the secret-bearing `Settings`
+`AUTH_TOKEN_SECRET`, `OPENROUTER_API_KEY`, `MISTRAL_API_KEY` and
+`OPENAI_API_KEY`. The list is derived from the secret-bearing `Settings`
 fields (a test fails if a new one is added without being covered). Settings
 values are unaffected because they are already loaded. `ANTHROPIC_*`,
 `CLAUDE_*`, Bedrock/Vertex/AWS/Google variables and `~/.claude` credentials
@@ -249,8 +250,12 @@ ENABLE_QUICK_ACTIONS=true
 # OpenRouter API key. Without it, a voice note gets a "not set up" reply.
 OPENROUTER_API_KEY=
 
-# Speech-to-text model (OpenRouter model id)
-VOICE_TRANSCRIPTION_MODEL=elevenlabs/scribe-v2
+# Who transcribes: openrouter, mistral, openai or local (see below)
+VOICE_PROVIDER=openrouter
+
+# Speech-to-text model; blank means the provider's default
+# (elevenlabs/scribe-v2 for openrouter)
+VOICE_TRANSCRIPTION_MODEL=
 
 # Answer voice notes with a voice message as well as text
 ENABLE_VOICE_REPLIES=true
@@ -307,6 +312,50 @@ and classic mode has no voice support.
 - **Secrets.** `OPENROUTER_API_KEY` is removed from the environment of Claude
   and its tools, including MCP servers. To keep the Telegram bot token out of
   the logs, `httpx` request logging is off, also with `--debug`.
+
+##### Transcription providers
+
+`VOICE_PROVIDER` chooses who turns voice notes into text. Restart the bot after
+changing it or installing anything it needs.
+
+| `VOICE_PROVIDER` | Needs | Default model | Install |
+|-|-|-|-|
+| `openrouter` (default) | `OPENROUTER_API_KEY` | `elevenlabs/scribe-v2` | nothing |
+| `mistral` | `MISTRAL_API_KEY` | `voxtral-mini-latest` | `poetry install --extras mistral` |
+| `openai` | `OPENAI_API_KEY` | `gpt-transcribe` | `poetry install --extras openai` |
+| `local` | whisper.cpp, a model file and ffmpeg | `WHISPER_CPP_MODEL_PATH` | [guide](local-whisper-cpp.md) |
+
+`poetry install --extras voice` installs both SDKs; run these in your checkout.
+For a pip install, name the extra with this fork's git URL and a release tag
+that has it:
+
+```bash
+pip install "claude-code-telegram[mistral] @ git+https://github.com/sn3akyLynx/claude-code-telegram@<tag>"
+```
+
+This project is not on PyPI under that name, so never install it by name alone.
+
+**When you change `VOICE_PROVIDER`, clear or change
+`VOICE_TRANSCRIPTION_MODEL`.** A model set for one provider, such as an
+OpenRouter model id, is sent to the new one, which refuses it.
+
+If the chosen provider lacks its key, extra, program or
+model, a voice note gets the "not set up" reply and the startup log says what is
+missing. The flow is otherwise the same for all four. A provider that reports no
+language leaves it out of the marker; `local` never reports one.
+
+- **Spoken replies** always come from OpenRouter, whatever transcribes. Without
+  `OPENROUTER_API_KEY`, voice notes are answered in text only, and `/voice`
+  says that spoken replies are not set up.
+- **Models.** OpenAI shuts `whisper-1` down on 2027-02-26.
+- **Hidden variables.** Setting `MISTRAL_API_KEY` or `OPENAI_API_KEY` also
+  removes that variable from the environment of Claude, its tools and its MCP
+  servers, even if voice uses another provider. The same holds for
+  `OPENROUTER_API_KEY`. Anything there that relied on inheriting one needs the
+  key by another route.
+- **Privacy.** Mistral and OpenAI receive the audio under your account with
+  them. `local` sends it nowhere, but writes it to temporary files that are
+  deleted when the transcription ends.
 
 #### Agentic Platform
 
@@ -532,6 +581,7 @@ The configuration system performs extensive validation:
 
 - `LOG_LEVEL` must be one of: DEBUG, INFO, WARNING, ERROR, CRITICAL
 - `VOICE_EXPECTED_LANGUAGES` must name known languages
+- `VOICE_PROVIDER` must be `openrouter`, `mistral`, `openai` or `local`
 - Numeric values must be positive where appropriate
 - User IDs in `ALLOWED_USERS` must be valid integers
 

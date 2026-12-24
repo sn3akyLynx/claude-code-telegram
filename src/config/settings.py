@@ -10,6 +10,7 @@ Features:
 
 import ipaddress
 import json
+import os
 import re
 from pathlib import Path
 from typing import Any, List, Literal, Optional
@@ -31,7 +32,8 @@ from src.utils.constants import (
     DEFAULT_VOICE_INSTRUCTION,
     DEFAULT_VOICE_SPEECH_MODEL,
     DEFAULT_VOICE_SPEECH_VOICE,
-    DEFAULT_VOICE_TRANSCRIPTION_MODEL,
+    DEFAULT_VOICE_TRANSCRIPTION_MODELS,
+    VOICE_PROVIDERS,
 )
 from src.utils.languages import language_name
 
@@ -198,11 +200,30 @@ class Settings(BaseSettings):
 
     # Voice (agentic mode)
     openrouter_api_key: Optional[SecretStr] = Field(
-        None, description="OpenRouter API key; voice notes need it"
+        None,
+        description="OpenRouter API key, for voice notes and spoken replies",
     )
-    voice_transcription_model: str = Field(
-        DEFAULT_VOICE_TRANSCRIPTION_MODEL,
-        description="OpenRouter speech-to-text model for voice notes",
+    voice_provider: str = Field(
+        "openrouter",
+        description="Who transcribes voice notes: openrouter, mistral, openai or local",
+    )
+    mistral_api_key: Optional[SecretStr] = Field(
+        None, description="Mistral API key, for VOICE_PROVIDER=mistral"
+    )
+    openai_api_key: Optional[SecretStr] = Field(
+        None, description="OpenAI API key, for VOICE_PROVIDER=openai"
+    )
+    voice_transcription_model: Optional[str] = Field(
+        None,
+        description="Speech-to-text model; unset means the provider's default",
+    )
+    whisper_cpp_binary_path: Optional[str] = Field(
+        None,
+        description="whisper.cpp program for VOICE_PROVIDER=local (whisper-cli)",
+    )
+    whisper_cpp_model_path: Optional[str] = Field(
+        None,
+        description="whisper.cpp model: a file path, or a name such as base",
     )
     enable_voice_replies: bool = Field(
         True, description="Answer voice notes with a voice message as well"
@@ -335,8 +356,21 @@ class Settings(BaseSettings):
             names.append(name)
         return names
 
+    @field_validator("voice_provider", mode="before")
+    @classmethod
+    def validate_voice_provider(cls, v: Any) -> str:
+        """Normalize the provider name; blank means the default."""
+        provider = str(v or "").strip().lower() or "openrouter"
+        if provider not in VOICE_PROVIDERS:
+            raise ValueError(
+                f"VOICE_PROVIDER must be one of {', '.join(VOICE_PROVIDERS)}"
+            )
+        return provider
+
     @field_validator(
         "voice_transcription_model",
+        "whisper_cpp_binary_path",
+        "whisper_cpp_model_path",
         "voice_speech_model",
         "voice_speech_voice",
         "voice_instruction",
@@ -560,6 +594,40 @@ class Settings(BaseSettings):
         if self.openrouter_api_key:
             return self.openrouter_api_key.get_secret_value().strip() or None
         return None
+
+    @property
+    def mistral_api_key_str(self) -> Optional[str]:
+        """Get the Mistral API key as string; None when blank."""
+        if self.mistral_api_key:
+            return self.mistral_api_key.get_secret_value().strip() or None
+        return None
+
+    @property
+    def openai_api_key_str(self) -> Optional[str]:
+        """Get the OpenAI API key as string; None when blank."""
+        if self.openai_api_key:
+            return self.openai_api_key.get_secret_value().strip() or None
+        return None
+
+    @property
+    def resolved_voice_transcription_model(self) -> str:
+        """The configured speech-to-text model, or the provider's default."""
+        return self.voice_transcription_model or (
+            DEFAULT_VOICE_TRANSCRIPTION_MODELS.get(self.voice_provider, "")
+        )
+
+    @property
+    def resolved_whisper_cpp_binary(self) -> str:
+        """The whisper.cpp program, by default ``whisper-cli`` from PATH."""
+        return os.path.expanduser(self.whisper_cpp_binary_path or "whisper-cli")
+
+    @property
+    def resolved_whisper_cpp_model_path(self) -> str:
+        """The model file; a bare name is looked up in ~/.cache/whisper-cpp."""
+        model = self.whisper_cpp_model_path or "base"
+        if "/" in model or model.endswith(".bin"):
+            return os.path.expanduser(model)
+        return str(Path.home() / ".cache" / "whisper-cpp" / f"ggml-{model}.bin")
 
     @property
     def auth_secret_str(self) -> Optional[str]:

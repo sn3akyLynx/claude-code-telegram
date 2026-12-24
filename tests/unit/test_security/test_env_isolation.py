@@ -19,6 +19,8 @@ BOT_SECRETS = {
     "WEBHOOK_API_SECRET": "api-secret-value",
     "AUTH_TOKEN_SECRET": "auth-secret-value",
     "OPENROUTER_API_KEY": "openrouter-key-value",
+    "MISTRAL_API_KEY": "mistral-key-value",
+    "OPENAI_API_KEY": "openai-key-value",
 }
 ANTHROPIC_AND_SYSTEM = {
     "ANTHROPIC_API_KEY": "sk-ant-keep",

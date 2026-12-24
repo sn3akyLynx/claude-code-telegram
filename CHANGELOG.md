@@ -18,6 +18,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`/voice on|off`** (agentic mode): switch spoken replies for yourself, in
   every chat and project; `/voice` shows the setting. Stored in the database
   (schema version 5), on by default. `ENABLE_VOICE_REPLIES=false` wins.
+- **Other transcription providers**, ported from upstream: `VOICE_PROVIDER`
+  chooses `openrouter` (default), `mistral`, `openai` or `local` (whisper.cpp
+  and ffmpeg). Mistral and OpenAI need the optional `mistral` or `openai` extra
+  (`voice` installs both). Spoken replies still come from OpenRouter.
+  `MISTRAL_API_KEY` and `OPENAI_API_KEY` are now removed from the environment of
+  Claude and its tools. Differences from upstream: the OpenAI default model is
+  `gpt-transcribe`, and whisper.cpp's program is `whisper-cli`.
 - **Version Management & Distribution**:
   - Single source of truth: version read from `pyproject.toml` via `importlib.metadata`
   - GitHub Release workflow triggered by `v*` tags -- runs tests, creates Release

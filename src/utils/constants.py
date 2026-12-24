@@ -17,7 +17,14 @@ DEFAULT_SESSION_TIMEOUT_HOURS = 24
 DEFAULT_MAX_SESSIONS_PER_USER = 5
 
 # Voice
-DEFAULT_VOICE_TRANSCRIPTION_MODEL = "elevenlabs/scribe-v2"
+VOICE_PROVIDERS = ("openrouter", "mistral", "openai", "local")
+# Speech-to-text model of each provider that takes one.
+DEFAULT_VOICE_TRANSCRIPTION_MODELS = {
+    "openrouter": "elevenlabs/scribe-v2",
+    "mistral": "voxtral-mini-latest",
+    # Not upstream's whisper-1, which OpenAI shuts down on 2027-02-26.
+    "openai": "gpt-transcribe",
+}
 DEFAULT_VOICE_SPEECH_MODEL = "elevenlabs/eleven-v4-turbo"
 DEFAULT_VOICE_SPEECH_VOICE = "george"
 DEFAULT_VOICE_EXPECTED_LANGUAGES = ["Norwegian", "English"]
