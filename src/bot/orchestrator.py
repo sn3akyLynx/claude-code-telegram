@@ -35,6 +35,7 @@ from ..claude.sdk_integration import StreamUpdate
 from ..config.settings import Settings
 from ..projects import PrivateTopicsUnavailableError
 from ..utils.constants import MAX_FILE_SIZE_MB, SAFE_MESSAGE_LENGTH
+from ..utils.redaction import error_text
 from ..utils.redaction import redact_secrets as _redact_secrets
 from ..utils.redaction import remove_secrets
 from ..voice import (
@@ -1156,7 +1157,7 @@ class MessageOrchestrator:
             logger.error("Tool validation error", error=str(e), user_id=user_id)
             from .utils.formatting import FormattedMessage
 
-            formatted_messages = [FormattedMessage(str(e), parse_mode="HTML")]
+            formatted_messages = [FormattedMessage(error_text(e), parse_mode="HTML")]
 
         except Exception as e:
             success = False
@@ -1201,7 +1202,7 @@ class MessageOrchestrator:
                 except Exception as plain_err:
                     await update.message.reply_text(
                         f"Failed to deliver response "
-                        f"(Telegram error: {str(plain_err)[:150]}). "
+                        f"(Telegram error: {error_text(plain_err)[:150]}). "
                         f"Please try again.",
                         reply_to_message_id=(
                             update.message.message_id if i == 0 else None
@@ -1547,7 +1548,7 @@ class MessageOrchestrator:
                 key=lambda d: d.name,
             )
         except OSError as e:
-            await update.message.reply_text(f"Error reading workspace: {e}")
+            await update.message.reply_text(f"Error reading workspace: {error_text(e)}")
             return
 
         if not entries:

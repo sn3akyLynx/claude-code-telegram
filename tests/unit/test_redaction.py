@@ -6,7 +6,7 @@ from typing import List
 
 import pytest
 
-from src.utils.redaction import redact_secrets, remove_secrets
+from src.utils.redaction import redact_bot_tokens, redact_secrets, remove_secrets
 
 # development's implementation before the patterns moved (e54bcf0), verbatim:
 # nothing it hid may show now.
@@ -294,3 +294,39 @@ def test_port_with_a_later_at_sign_is_spoken(text):
 def test_tool_progress_still_hides_what_follows_a_port_up_to_an_at_sign():
     command = "curl http://localhost:4873/lodash@4.17.21"
     assert redact_secrets(command) == "curl http://localhost:***4.17.21"
+
+
+_SECRET_PART = "AAH-abcdefghijklmnopqrstuvwxyz_01234"
+_TOKEN_FORMS = {
+    "long id": f"123456789012345:{_SECRET_PART}",
+    "html decimal": f"123456789&#58;{_SECRET_PART}",
+    "html hex": f"123456789&#x3A;{_SECRET_PART}",
+    "html named": f"123456789&colon;{_SECRET_PART}",
+    "json": f"123456789\\u003a{_SECRET_PART}",
+    "json twice": f"123456789\\\\u003A{_SECRET_PART}",
+    "url long id": f"https://h/bot123456789012&#58;{_SECRET_PART}/x",
+}
+
+
+@pytest.mark.parametrize("redact", [redact_secrets, remove_secrets, redact_bot_tokens])
+@pytest.mark.parametrize("form", _TOKEN_FORMS)
+def test_token_forms_are_hidden(redact, form):
+    out = redact(f"see {_TOKEN_FORMS[form]} now")
+
+    assert "abcdefghij" not in out
+    assert out.startswith("see ") and out.endswith("now")
+
+
+@pytest.mark.parametrize("redact", [redact_secrets, remove_secrets, redact_bot_tokens])
+@pytest.mark.parametrize(
+    "text",
+    [
+        "at 12:30:45 user 123456789:short and ip 1.2.3.4:8080",
+        "cache 1703412345678:da39a3ee5e6b4b0d3255bfef95601890afd80709 written",
+        "id 123456789012&#58; see the notes",
+        "our robot123456789012: AbsolutelyNothingSecretHereAtAllOkay",
+        "key 1234567\\u003aAbcdefghijklmnopqrstuvwxyz_0123456789",
+    ],
+)
+def test_ordinary_text_is_left_alone(redact, text):
+    assert redact(text) == text

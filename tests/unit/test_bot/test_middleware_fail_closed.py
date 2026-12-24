@@ -634,3 +634,29 @@ def test_logging_output_never_holds_a_bot_token(monkeypatch, shown):
     assert "ValueError: raised for" in out
     for secret in (TOKEN.split(":")[1], "AAH-abc", "short-token"):
         assert secret not in out
+
+
+@pytest.mark.parametrize("agentic", [True, False], ids=["agentic", "classic"])
+async def test_file_handler_receives_the_download_unaltered(harness, tmp_path, agentic):
+    h = harness(agentic)
+    await h.log_in()
+    use_file_handler(h, tmp_path)
+    content = "first line\nsecond line\nEND"
+    serve_file(h, content.encode())
+
+    await upload_document(h)
+
+    prompt = h.claude.run_command.await_args.kwargs["prompt"]
+    assert prompt.endswith(f"notes.txt\n\n{content}")
+
+
+@pytest.mark.parametrize("agentic", [True, False], ids=["agentic", "classic"])
+async def test_document_stated_too_large_is_not_downloaded(harness, agentic):
+    h = harness(agentic)
+    await h.log_in()
+
+    await upload_document(h, MAX_FILE_SIZE_BYTES + 1)
+
+    h.download.assert_not_awaited()
+    h.claude.run_command.assert_not_awaited()
+    assert "too large" in sent_texts(h).lower()

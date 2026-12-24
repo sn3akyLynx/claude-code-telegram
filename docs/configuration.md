@@ -145,7 +145,7 @@ Python >=3.10, `mcp>=1.23,<3`, `jsonschema`, `sniffio`). It bundles Claude
 Code CLI 2.1.337 (`claude_agent_sdk/_bundled/claude.version`); a user-supplied
 `CLAUDE_CLI_PATH` or `claude` on `PATH` is still preferred. Release notes:
 <https://github.com/anthropics/claude-agent-sdk-python/blob/main/CHANGELOG.md>
-(0.2.121 is the issue's minimum and fixes argv flag injection via `resume`/`session_id`; the changelog on `main` currently ends at 0.2.178, so 0.2.190 behavior was verified directly in the installed source; 0.2.128 documents that
+(0.2.121 is the issue's minimum and fixes argv flag injection via `resume`/`session_id`; on 2026-12-24 the changelog on `main` has entries up to 0.2.194, none of them for 0.2.190 (0.2.178 is followed by 0.2.194), so 0.2.190 behavior was verified directly in the installed source; 0.2.128 documents that
 `can_use_tool` is shadowed by `allowed_tools`; 0.2.129 breaking change: invalid
 `skills` names raise `ValueError`, which the bot does not use; 0.2.177 adds
 `HookMatcher.on_failure`). The bot still relies on the private

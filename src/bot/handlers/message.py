@@ -21,6 +21,7 @@ from ...security.audit import AuditLogger
 from ...security.rate_limiter import RateLimiter
 from ...security.validators import SecurityValidator
 from ...utils.constants import MAX_FILE_SIZE_MB
+from ...utils.redaction import error_text, redact_bot_tokens
 from ..features.image_handler import ImageTooLargeError
 from ..utils.html_format import escape_html
 
@@ -108,6 +109,8 @@ def _format_error_message(error: Exception | str) -> str:
     else:
         error_str = str(error)
         error_obj = error
+    # Redacted here, before any branch cuts the text short.
+    error_str = redact_bot_tokens(error_str)
 
     # --- Dispatch on exception type first (most specific) ---
 
@@ -417,7 +420,7 @@ async def handle_text_message(
             # Error message already formatted, create FormattedMessage
             from ..utils.formatting import FormattedMessage
 
-            formatted_messages = [FormattedMessage(str(e), parse_mode="HTML")]
+            formatted_messages = [FormattedMessage(error_text(e), parse_mode="HTML")]
         except Exception as e:
             logger.error("Claude integration failed", error=str(e), user_id=user_id)
             from ..utils.formatting import FormattedMessage
@@ -461,7 +464,7 @@ async def handle_text_message(
                     # Include what actually went wrong instead of a generic message
                     await update.message.reply_text(
                         f"Failed to deliver response "
-                        f"(Telegram error: {str(plain_err)[:150]}). "
+                        f"(Telegram error: {error_text(plain_err)[:150]}). "
                         f"Please try again.",
                         reply_to_message_id=(
                             update.message.message_id if i == 0 else None

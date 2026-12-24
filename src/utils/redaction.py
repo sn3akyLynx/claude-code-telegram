@@ -12,6 +12,23 @@ import logging
 import re
 from typing import Iterator, List, Optional, Tuple
 
+# The colon of a Telegram bot token, possibly percent-encoded or escaped as in
+# HTML ("&#58;") or JSON ("\\u003a").
+_COLON = (
+    r"(?::|%(?:25)*3[Aa]"
+    r"|&(?:amp;)*(?:#0{0,8}58;|#[xX]0{0,8}3[Aa];|colon;)"
+    r"|\\+u003[Aa])"
+)
+# A token on its own. After a longer bot ID, a value of only hex digits is taken
+# for a checksum, as in "<timestamp>:<sha1>".
+_BARE_TOKEN = (
+    r"(?:\d{8,10}"
+    + _COLON
+    + r"|\d{11,}"
+    + _COLON
+    + r"(?![0-9A-Fa-f]+(?![A-Za-z0-9_-])))[A-Za-z0-9_-]{35,}"
+)
+
 _PEM_LABEL = r"[A-Z ]{0,30}PRIVATE KEY(?: BLOCK)?-----"
 # Key material: what tells a key block from a mention of its first line.
 _PEM_DATA = re.compile(r"[A-Za-z0-9+/=]{16,}")
@@ -54,7 +71,7 @@ _SECRET_PATTERNS: List[re.Pattern[str]] = [
     # "%20". The secret starts at "eyJ".
     re.compile(r"(?<![\w-])(?=(?P<head>[\w-]{8,})(?P<rest>\.eyJ[\w-]{5,}\.[\w-]*))"),
     # Telegram bot tokens, also inside api.telegram.org/bot<token>/ URLs
-    re.compile(r"(?:(?<!\d)|(?<=%[0-9A-Fa-f]{2}))\d{8,10}:[A-Za-z0-9_-]{35,}"),
+    re.compile(r"(?:(?<!\d)|(?<=%[0-9A-Fa-f]{2}))" + _BARE_TOKEN),
     # Quoted password, token, secret and API key assignments, also as
     # config["password"] = "...", password: str = "..." and password := "..."
     re.compile(
@@ -101,18 +118,25 @@ _SECRET_PATTERNS: List[re.Pattern[str]] = [
     re.compile(_USER + r"(?P<spaced>[^@\n]{4,200})(@)"),
 ]
 
-# Bot tokens as they reach logs: in full, or after "/bot" in any length, with
-# the colon possibly percent-encoded.
-_COLON = r"(?::|%(?:25)*3[Aa])"
+# Bot tokens as they reach logs and error text: in full, or after "/bot" in any
+# length.
 _BOT_TOKEN_IN_LOG = re.compile(
-    r"(?<=bot)\d+" + _COLON + r"[A-Za-z0-9_-]+"
-    r"|(?<!\d)\d{8,10}" + _COLON + r"[A-Za-z0-9_-]{35,}"
+    r"(?<=bot)\d+" + _COLON + r"[A-Za-z0-9_-]+|(?<!\d)" + _BARE_TOKEN
 )
 
 
 def redact_bot_tokens(text: str) -> str:
     """Replace Telegram bot tokens, leaving the rest of the text as it is."""
     return _BOT_TOKEN_IN_LOG.sub("***", text)
+
+
+def error_text(error: object) -> str:
+    """The text of an error, fit to be shown in chat or kept in a record.
+
+    A Telegram error can quote the requested URL, which holds the bot token.
+    Redact before cutting the text short, so that no part of a token is left.
+    """
+    return redact_bot_tokens(str(error))
 
 
 class BotTokenRedactingFormatter(logging.Formatter):

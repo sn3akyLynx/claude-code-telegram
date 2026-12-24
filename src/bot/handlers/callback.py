@@ -11,6 +11,7 @@ from ...claude.facade import ClaudeIntegration
 from ...config.settings import Settings
 from ...security.audit import AuditLogger
 from ...security.validators import SecurityValidator
+from ...utils.redaction import error_text
 from ..features.session_export import ExportFormat
 from ..utils.html_format import escape_html
 
@@ -227,7 +228,7 @@ async def handle_cd_callback(
 
     except Exception as e:
         await query.edit_message_text(
-            f"❌ <b>Error changing directory</b>\n\n{escape_html(str(e))}",
+            f"❌ <b>Error changing directory</b>\n\n{escape_html(error_text(e))}",
             parse_mode="HTML",
         )
 
@@ -415,7 +416,7 @@ async def _handle_show_projects_action(
         )
 
     except Exception as e:
-        await query.edit_message_text(f"❌ Error loading projects: {str(e)}")
+        await query.edit_message_text(f"❌ Error loading projects: {error_text(e)}")
 
 
 async def _handle_new_session_action(query, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -620,7 +621,7 @@ async def _handle_continue_action(query, context: ContextTypes.DEFAULT_TYPE) -> 
         logger.error("Error in continue action", error=str(e), user_id=user_id)
         await query.edit_message_text(
             f"❌ <b>Error Continuing Session</b>\n\n"
-            f"An error occurred: <code>{escape_html(str(e))}</code>\n\n"
+            f"An error occurred: <code>{escape_html(error_text(e))}</code>\n\n"
             f"Try starting a new session instead.",
             parse_mode="HTML",
             reply_markup=InlineKeyboardMarkup(
@@ -787,7 +788,7 @@ async def _handle_ls_action(query, context: ContextTypes.DEFAULT_TYPE) -> None:
         )
 
     except Exception as e:
-        await query.edit_message_text(f"❌ Error listing directory: {str(e)}")
+        await query.edit_message_text(f"❌ Error listing directory: {error_text(e)}")
 
 
 async def _handle_start_coding_action(
@@ -947,7 +948,7 @@ async def handle_quick_action_callback(
         logger.error("Quick action execution failed", error=str(e), user_id=user_id)
         await query.edit_message_text(
             f"❌ <b>Action Error</b>\n\n"
-            f"An error occurred while executing {escape_html(action_id)}: {escape_html(str(e))}",
+            f"An error occurred while executing {escape_html(action_id)}: {escape_html(error_text(e))}",
             parse_mode="HTML",
         )
 
@@ -1214,7 +1215,7 @@ async def handle_git_callback(
             user_id=user_id,
         )
         await query.edit_message_text(
-            f"❌ <b>Git Error</b>\n\n{escape_html(str(e))}",
+            f"❌ <b>Git Error</b>\n\n{escape_html(error_text(e))}",
             parse_mode="HTML",
         )
 
@@ -1305,7 +1306,7 @@ async def handle_export_callback(
             "Export failed", error=str(e), user_id=user_id, format=export_format
         )
         await query.edit_message_text(
-            f"❌ <b>Export Failed</b>\n\n{escape_html(str(e))}",
+            f"❌ <b>Export Failed</b>\n\n{escape_html(error_text(e))}",
             parse_mode="HTML",
         )
 
