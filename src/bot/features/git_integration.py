@@ -15,9 +15,19 @@ argument-array execution model (no shell is ever involved):
 * ``--no-ext-diff`` / ``--no-textconv`` -- ``diff.external``,
   ``diff.<driver>.command`` and ``diff.<driver>.textconv`` (git-diff)
 * ``--no-show-signature`` and ``log.showSignature=false`` -- ``gpg.program``
+* ``format.pretty=medium`` and every ``gpg*.program`` pointed at ``/dev/null``
+  -- ``%G`` placeholders verify signatures whatever the options above say
 * ``filter.<name>.{clean,smudge,process}`` found in the repository config are
   blanked and ``filter.<name>.required=false`` (gitattributes: filter drivers
-  run when ``status``/``diff`` compare working-tree content)
+  run when ``status``/``diff`` compare working-tree content). Names are handled
+  as bytes, as git does
+* ``GIT_NO_LAZY_FETCH=1`` and, for git without it, an empty
+  ``GIT_ALLOW_PROTOCOL`` and inert ``GIT_SSH_COMMAND`` -- a partial clone with
+  a missing object would otherwise contact its remote, running
+  ``remote.<name>.uploadpack``, ``core.sshCommand`` or a remote helper
+* ``status -v`` (textconv) and ``--remerge-diff``/``--diff-merges`` (merge
+  drivers) are rejected, ``log.diffMerges`` is pinned
+* ``GIT_EDITOR=false`` -- ``core.editor``
 * ``--ignore-submodules=all`` and ``submodule.recurse=false`` -- status/diff
   would otherwise run git inside submodules, whose own config/filters are not
   covered by the filter overrides (submodule changes are therefore not shown)
@@ -27,6 +37,7 @@ argument-array execution model (no shell is ever involved):
 
 Git-version assumptions: ``GIT_CONFIG_GLOBAL`` needs git >= 2.32 (older
 versions are covered by pointing ``HOME`` at a non-existent directory),
+``GIT_NO_LAZY_FETCH`` >= 2.45 (release notes), ``GIT_ALLOW_PROTOCOL`` >= 2.6.1,
 ``GIT_OPTIONAL_LOCKS`` >= 2.15, ``--no-show-signature`` >= 2.10. See
 docs/configuration.md ("Git subprocess hardening") for documentation links.
 """
@@ -38,7 +49,7 @@ import re
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Dict, List, Optional, Set, Tuple
+from typing import Dict, List, Optional, Set, Tuple, Union
 
 from src.config.settings import Settings
 from src.exceptions import SecurityError
@@ -66,6 +77,12 @@ def build_git_env() -> Dict[str, str]:
         "GIT_ATTR_NOSYSTEM": "1",
         "GIT_TERMINAL_PROMPT": "0",
         "GIT_OPTIONAL_LOCKS": "0",
+        # Never fetch a missing object. Older git ignores the first variable,
+        # so no transport is allowed either, and ssh has nothing to run.
+        "GIT_NO_LAZY_FETCH": "1",
+        "GIT_ALLOW_PROTOCOL": "",
+        "GIT_SSH_COMMAND": "false",
+        "GIT_EDITOR": "false",
         "LC_ALL": "C",
     }
 
@@ -136,14 +153,21 @@ class GitIntegration:
         r"--submodule",
         r"--recurse-submodules",
         r"--ignore-submodules",
+        r"--remerge-diff",
+        r"--diff-merges",
     ]
+
+    # ``status -v``, in a short-option cluster or as an abbreviated long option.
+    _VERBOSE_STATUS_RE = re.compile(r"^(-[^-]*v|--v)")
 
     # Subcommands that accept diff options / signature options.
     _DIFF_COMMANDS: Set[str] = {"diff", "log", "show"}
     _SIGNATURE_COMMANDS: Set[str] = {"log", "show"}
     _SUBMODULE_AWARE_COMMANDS: Set[str] = {"status", "diff", "log", "show"}
 
-    _FILTER_KEY_RE = re.compile(r"^filter\.(?P<name>.+)\.(clean|smudge|process)$")
+    _FILTER_KEY_RE = re.compile(
+        rb"^filter\.(?P<name>.+)\.(clean|smudge|process)$", re.DOTALL
+    )
 
     def __init__(self, settings: Settings):
         """Initialize git integration.
@@ -155,14 +179,14 @@ class GitIntegration:
         self.approved_dir = Path(settings.approved_directory)
 
     def _hardened_command(
-        self, command: List[str], filter_overrides: Optional[List[str]] = None
-    ) -> List[str]:
+        self, command: List[str], filter_overrides: Optional[List[bytes]] = None
+    ) -> List[Union[str, bytes]]:
         """Return ``command`` with repository-controlled execution disabled.
 
         ``command`` must already have passed the SAFE_COMMANDS check.
         """
         subcommand = command[1]
-        hardened = [
+        hardened: List[Union[str, bytes]] = [
             "git",
             "--no-pager",
             "-c",
@@ -177,7 +201,13 @@ class GitIntegration:
             "diff.submodule=short",
             "-c",
             "status.submoduleSummary=false",
+            "-c",
+            "log.diffMerges=separate",
+            "-c",
+            "format.pretty=medium",
         ]
+        for key in ("gpg", "gpg.openpgp", "gpg.x509", "gpg.ssh"):
+            hardened.extend(["-c", f"{key}.program={os.devnull}"])
         for override in filter_overrides or []:
             hardened.extend(["-c", override])
         hardened.append(subcommand)
@@ -191,7 +221,7 @@ class GitIntegration:
         hardened.extend(command[2:])
         return hardened
 
-    async def _filter_overrides(self, cwd: Path, env: Dict[str, str]) -> List[str]:
+    async def _filter_overrides(self, cwd: Path, env: Dict[str, str]) -> List[bytes]:
         """Config overrides blanking every ``filter.<name>`` driver in the repo.
 
         Clean/smudge/process filters are executed by ``git status``/``git diff``
@@ -212,23 +242,29 @@ class GitIntegration:
             stderr=asyncio.subprocess.DEVNULL,
         )
         stdout, _ = await process.communicate()
-        names: List[str] = []
-        for entry in stdout.decode(errors="replace").split("\0"):
-            match = self._FILTER_KEY_RE.match(entry.split("\n", 1)[0])
+        if process.returncode not in (0, 1):  # 1: no filter configured
+            raise GitError("Could not read the repository's git config")
+
+        # Bytes throughout: a name need not be valid UTF-8, and a lossy decode
+        # would override some other driver.
+        names: List[bytes] = []
+        for entry in stdout.split(b"\0"):
+            match = self._FILTER_KEY_RE.match(entry.split(b"\n", 1)[0])
             if match and match.group("name") not in names:
                 names.append(match.group("name"))
 
-        overrides: List[str] = []
+        overrides: List[bytes] = []
         for name in names:
-            if "=" in name:
+            if b"=" in name:
                 # ``-c key=value`` cannot express this key; fail closed.
                 raise SecurityError("Unsupported git filter name in repository")
+            prefix = b"filter." + name
             overrides.extend(
                 [
-                    f"filter.{name}.clean=",
-                    f"filter.{name}.smudge=",
-                    f"filter.{name}.process=",
-                    f"filter.{name}.required=false",
+                    prefix + b".clean=",
+                    prefix + b".smudge=",
+                    prefix + b".process=",
+                    prefix + b".required=false",
                 ]
             )
         return overrides
@@ -261,6 +297,11 @@ class GitIntegration:
         for pattern in self.DANGEROUS_PATTERNS:
             if re.search(pattern, cmd_str, re.IGNORECASE):
                 raise SecurityError(f"Dangerous pattern detected: {pattern}")
+
+        if command[1] == "status" and any(
+            self._VERBOSE_STATUS_RE.match(arg) for arg in command[2:]
+        ):
+            raise SecurityError("Verbose git status is not allowed")
 
         # Validate working directory
         try:

@@ -7,7 +7,8 @@ the process environment would therefore be inherited by Claude and by every
 tool it runs. They are removed from ``os.environ`` once settings are loaded.
 
 Only a denylist derived from the secret-bearing ``Settings`` fields is
-removed. Anthropic/Claude/cloud-provider variables are never touched.
+removed, matching names case-insensitively. Anthropic/Claude/cloud-provider
+variables are never touched.
 """
 
 import os
@@ -50,10 +51,12 @@ def bot_secret_env_names() -> FrozenSet[str]:
 def scrub_bot_secrets(environ: Optional[MutableMapping[str, str]] = None) -> Set[str]:
     """Remove bot secrets from ``environ`` (default ``os.environ``).
 
-    Returns the names removed (never the values). Idempotent.
+    Names match in any case, as ``Settings`` reads them. Returns the names
+    removed (never the values). Idempotent.
     """
     target = os.environ if environ is None else environ
-    removed = {name for name in bot_secret_env_names() if name in target}
+    names = bot_secret_env_names()
+    removed = {name for name in target if name.upper() in names}
     for name in removed:
         target.pop(name, None)
     if removed:
@@ -66,4 +69,4 @@ def scrub_bot_secrets(environ: Optional[MutableMapping[str, str]] = None) -> Set
 def clean_env_snapshot(environ: Dict[str, str]) -> Dict[str, str]:
     """Return a copy of ``environ`` without bot secrets (for tests/diagnostics)."""
     names = bot_secret_env_names()
-    return {k: v for k, v in environ.items() if k not in names}
+    return {k: v for k, v in environ.items() if k.upper() not in names}

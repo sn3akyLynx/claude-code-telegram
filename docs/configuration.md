@@ -112,7 +112,8 @@ cannot remove inherited ones. The bot therefore removes its own secrets from
 command (`src/security/env_isolation.py`): `TELEGRAM_BOT_TOKEN`,
 `WEBHOOK_SECRET_TOKEN`, `GITHUB_WEBHOOK_SECRET`, `WEBHOOK_API_SECRET`,
 `AUTH_TOKEN_SECRET`, `OPENROUTER_API_KEY`, `MISTRAL_API_KEY` and
-`OPENAI_API_KEY`. The list is derived from the secret-bearing `Settings`
+`OPENAI_API_KEY`. Names match in any letter case, as settings are read. The
+list is derived from the secret-bearing `Settings`
 fields (a test fails if a new one is added without being covered). Settings
 values are unaffected because they are already loaded. `ANTHROPIC_*`,
 `CLAUDE_*`, Bedrock/Vertex/AWS/Google variables and `~/.claude` credentials
@@ -456,8 +457,8 @@ WEBHOOK_ALLOW_NON_LOOPBACK=false
 ```
 
 `WEBHOOK_SECRET_TOKEN` is mandatory in webhook mode. Startup fails closed if it
-is missing, blank, a common placeholder, shorter than 32 characters, or made of
-only one repeated character. Telegram permits 1-256 characters from `A-Z`,
+is missing, blank, a common placeholder, shorter than 32 characters, or built by
+repeating a unit of up to half its length (ignoring case). Telegram permits 1-256 characters from `A-Z`,
 `a-z`, `0-9`, `_`, and `-`; this application additionally requires at least 32
 characters. The token is registered with Telegram and authenticated by the
 receiver through the `X-Telegram-Bot-Api-Secret-Token` request header.
@@ -639,14 +640,30 @@ repository's `.git/config` and `.gitattributes`, every invocation is hardened
 | `core.fsmonitor` | `-c core.fsmonitor=false` | [git-config](https://git-scm.com/docs/git-config#Documentation/git-config.txt-corefsmonitor) |
 | Hooks (e.g. `post-index-change` fired when `status` refreshes the index) | `-c core.hooksPath=/dev/null`, `GIT_OPTIONAL_LOCKS=0` | [githooks](https://git-scm.com/docs/githooks), [git](https://git-scm.com/docs/git#Documentation/git.txt-codeGITOPTIONALLOCKScode) |
 | `diff.external`, `diff.<driver>.command`, `diff.<driver>.textconv` | `--no-ext-diff --no-textconv` on `diff`/`log`/`show` | [git-diff](https://git-scm.com/docs/git-diff) |
-| Clean/smudge/process filters (run by `status`/`diff` to compare content) | each `filter.<name>.*` found in the repo is blanked, `required=false` | [gitattributes](https://git-scm.com/docs/gitattributes#_filter) |
+| Clean/smudge/process filters (run by `status`/`diff` to compare content) | each `filter.<name>.*` found in the repo is blanked, `required=false` (names are handled as bytes, so they need not be UTF-8) | [gitattributes](https://git-scm.com/docs/gitattributes#_filter) |
 | `gpg.program` / `log.showSignature` | `-c log.showSignature=false`, `--no-show-signature` | [git-log](https://git-scm.com/docs/git-log) |
 | `core.pager`, `pager.<cmd>` | `git --no-pager` | [git](https://git-scm.com/docs/git) |
+| `format.pretty` with `%G` placeholders, `gpg.program`, `gpg.<format>.program` | `-c format.pretty=medium`; `-c gpg.program=/dev/null`, likewise `gpg.openpgp`, `gpg.x509` and `gpg.ssh` | [git-config](https://git-scm.com/docs/git-config#Documentation/git-config.txt-formatpretty), [gpg.program](https://git-scm.com/docs/git-config#Documentation/git-config.txt-gpgprogram) |
+| Lazy fetch in a partial clone (`remote.<name>.uploadpack`, `core.sshCommand`, `core.gitProxy`, `remote.<name>.vcs`, `ext::` URLs, `credential.helper`, `core.askPass`, `core.alternateRefsCommand`) | `GIT_NO_LAZY_FETCH=1`; for older git, `GIT_ALLOW_PROTOCOL` set to empty (no transport allowed, also for `git remote show`) and `GIT_SSH_COMMAND=false` | [git 2.45.0 release notes](https://github.com/git/git/blob/v2.45.0/Documentation/RelNotes/2.45.0.txt), [GIT_ALLOW_PROTOCOL](https://git-scm.com/docs/git#Documentation/git.txt-codeGITALLOWPROTOCOLcode) |
+| `diff.<driver>.textconv` under `status -v`, which has no switch against it | `status -v`/`--verbose` is rejected | [git-status](https://git-scm.com/docs/git-status) |
+| `merge.<name>.driver` under `--remerge-diff` or `log.diffMerges=remerge` | `--remerge-diff` and `--diff-merges` are rejected; `-c log.diffMerges=separate` | [git-log](https://git-scm.com/docs/git-log) |
+| `core.editor` (`git branch --edit-description`) | `GIT_EDITOR=false` | [git](https://git-scm.com/docs/git) |
 | Aliases | fixed built-in subcommand from an allow-list (built-ins cannot be shadowed by aliases) | [git-config](https://git-scm.com/docs/git-config#Documentation/git-config.txt-alias) |
 | Inherited `GIT_DIR`, `GIT_EXTERNAL_DIFF`, `GIT_PAGER`, `GIT_CONFIG_*` | minimal child environment (`PATH` only is inherited) | [git](https://git-scm.com/docs/git#_git_commits) |
 | System/global/user config | `GIT_CONFIG_NOSYSTEM=1`, `GIT_CONFIG_GLOBAL=/dev/null`, `HOME=/nonexistent` | [git-config](https://git-scm.com/docs/git-config#FILES) |
 
 | Submodule recursion (git runs inside submodules, using *their* config/filters) | `--ignore-submodules=all`, `-c submodule.recurse=false`, `-c diff.submodule=short`, `-c status.submoduleSummary=false` | [git-status](https://git-scm.com/docs/git-status), [git-config](https://git-scm.com/docs/git-config#Documentation/git-config.txt-submodulerecurse) |
+
+Other program settings are not reached by `status`, `diff` or `log` here:
+`interactive.diffFilter` (`add -p`), `gpg.ssh.defaultKeyCommand` (signing),
+`trailer.<key>.cmd` (`interpret-trailers`, `commit`), `sequence.editor`,
+`difftool`/`mergetool`, `gc.recentObjectsHook` and `uploadpack.*` (gc and
+serving), `browser`/`man`/`web`/`instaweb`, `sendemail`, `imap.tunnel`,
+`tar.<format>.command` (`archive`) and `submodule.<name>.update` (`submodule
+update`). None of these commands is allowed.
+
+A partial clone with a missing object makes `diff` or `log` fail instead of
+fetching it.
 
 Trade-off: modified or new commits inside a submodule are not reported by
 `/git` status or diff. A repository's `core.worktree` can point outside the
@@ -657,9 +674,12 @@ Options that would re-enable these (`--ext-diff`, `--textconv`,
 `--show-signature`, `--paginate`, `--output`, `--submodule`,
 `--recurse-submodules`, `--ignore-submodules`) are rejected.
 
-Git version assumptions: `GIT_CONFIG_GLOBAL` requires git >= 2.32 (older
+Git version assumptions: `GIT_NO_LAZY_FETCH` appears in the release notes of
+git 2.45.0; the source of the maintenance releases 2.39.4, 2.40.2, 2.41.1,
+2.42.2, 2.43.4 and 2.44.1 honours it too. Older git relies on
+`GIT_ALLOW_PROTOCOL` (2.6.1 or later). `GIT_CONFIG_GLOBAL` requires git >= 2.32 (older
 versions fall back to the non-existent `HOME`), `GIT_OPTIONAL_LOCKS` >= 2.15,
-`--no-show-signature` >= 2.10. Tested with git 2.43.0. Because global config is
+`--no-show-signature` >= 2.10. Tested with git 2.53.0. Because global config is
 ignored, git's `safe.directory` (honoured only from global/system config)
 cannot be used, so repositories owned by a different OS user are refused by git
 ("dubious ownership"); run the bot as the repository owner.

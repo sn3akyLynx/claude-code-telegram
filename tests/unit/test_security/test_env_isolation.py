@@ -9,8 +9,13 @@ from claude_agent_sdk import ClaudeAgentOptions
 from claude_agent_sdk._internal.transport.subprocess_cli import SubprocessCLITransport
 
 from src.claude.sdk_integration import ClaudeSDKManager
+from src.config.loader import load_config
 from src.config.settings import Settings
-from src.security.env_isolation import bot_secret_env_names, scrub_bot_secrets
+from src.security.env_isolation import (
+    bot_secret_env_names,
+    clean_env_snapshot,
+    scrub_bot_secrets,
+)
 
 BOT_SECRETS = {
     "TELEGRAM_BOT_TOKEN": "123:bot-token-value",
@@ -113,7 +118,10 @@ async def test_without_scrub_the_sdk_would_leak(tmp_path, monkeypatch):
 
 
 async def test_api_key_from_settings_still_reaches_child(tmp_path, monkeypatch):
-    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    # delenv alone records nothing to undo when the name is absent, and the
+    # manager writes it: set it first so monkeypatch removes it afterwards.
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "")
+    monkeypatch.delenv("ANTHROPIC_API_KEY")
     cfg = Settings(
         telegram_bot_token="t:t",
         telegram_bot_username="b",
@@ -123,3 +131,60 @@ async def test_api_key_from_settings_still_reaches_child(tmp_path, monkeypatch):
     ClaudeSDKManager(cfg)
     child = await _captured_child_env(tmp_path)
     assert child["ANTHROPIC_API_KEY"] == "sk-ant-from-settings"
+
+
+def test_scrub_matches_names_in_any_case():
+    """Settings reads names case-insensitively, so scrubbing must too."""
+    secrets = {name.lower(): value for name, value in BOT_SECRETS.items()}
+    secrets["Telegram_Bot_Token"] = "123:mixed"
+    kept = {name.lower(): value for name, value in ANTHROPIC_AND_SYSTEM.items()}
+    env = {**secrets, **kept}
+
+    assert clean_env_snapshot(env) == kept
+    assert scrub_bot_secrets(env) == set(secrets)
+    assert env == kept
+
+
+def test_lower_case_dotenv_secrets_are_scrubbed(tmp_path, monkeypatch):
+    (tmp_path / ".env").write_text(
+        "telegram_bot_token=123:from-dotenv\n"
+        "telegram_bot_username=b\n"
+        f"approved_directory={tmp_path}\n"
+        "allowed_users=1\n"
+        "Github_Webhook_Secret=dotenv-gh-value\n"
+    )
+    monkeypatch.chdir(tmp_path)
+    with patch.dict(os.environ):
+        for name in [n for n in os.environ if n.upper() in bot_secret_env_names()]:
+            del os.environ[name]
+        cfg = load_config(env="testing")
+        assert cfg.telegram_token_str == "123:from-dotenv"
+        present = "telegram_bot_token" in os.environ
+        assert present
+
+        ClaudeSDKManager(cfg)
+
+        # Compare names only: a failure must not print the environment.
+        names = {"telegram_bot_token", "Github_Webhook_Secret"}
+        assert names.intersection(os.environ.keys()) == set()
+
+
+async def test_secrets_are_scrubbed_again_before_each_command(tmp_path, monkeypatch):
+    cfg = Settings(
+        telegram_bot_token="t:t",
+        telegram_bot_username="b",
+        approved_directory=tmp_path,
+    )
+    manager = ClaudeSDKManager(cfg)
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "123:set-after-startup")
+    seen = []
+
+    def client(options):
+        seen.append("TELEGRAM_BOT_TOKEN" in os.environ)
+        raise RuntimeError("stop before spawning")
+
+    with patch("src.claude.sdk_integration.ClaudeSDKClient", side_effect=client):
+        with pytest.raises(Exception):
+            await manager.execute_command(prompt="hi", working_directory=tmp_path)
+
+    assert seen == [False]

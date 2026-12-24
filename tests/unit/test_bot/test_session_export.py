@@ -91,6 +91,45 @@ def test_placeholder_forgery_and_code_not_reformatted(exporter):
     assert "\x00" not in out
 
 
+@pytest.mark.parametrize(
+    "markdown, expected",
+    [
+        ("[`code`](https://x.io)", "{a}<code>code</code></a>"),
+        ("see [run `a<b` now](https://x.io).", "{a}run <code>a&lt;b</code> now</a>"),
+        ("[**bold**](https://x.io)", "{a}<strong>bold</strong></a>"),
+        ("[**`both`**](https://x.io)", "{a}<strong><code>both</code></strong></a>"),
+        ("**[`c`](https://x.io)**", "<strong>{a}<code>c</code></a></strong>"),
+        ("## The [`c`](https://x.io) *it*", "<h2>The {a}<code>c</code></a> *it*</h2>"),
+        ("# **`c`**", "<h1><strong><code>c</code></strong></h1>"),
+        ("[*it* _it_](https://x.io)", "{a}*it* _it_</a>"),
+    ],
+)
+def test_nested_formatting_keeps_its_text(exporter, markdown, expected):
+    out = exporter._markdown_to_html(markdown)
+    assert expected.format(a='<a href="https://x.io" rel="noopener noreferrer">') in out
+    assert "\x00" not in out
+
+
+@pytest.mark.parametrize(
+    "markdown",
+    [
+        "[a](https://x.io/`b`)",
+        "[a](https://x.io/```\nb```)",
+        "[`<img src=x onerror=1>`](javascript:alert`1`)",
+        "[`\x000\x00`](https://x.io) \x001\x00 \x0099\x00",
+        "`a ```\n<b>``` c`",
+    ],
+)
+def test_nesting_never_weakens_escaping(exporter, markdown):
+    out = exporter._markdown_to_html(markdown)
+    assert "\x00" not in out
+    assert "<img" not in out and "<b>" not in out
+    assert 'href="javascript' not in out
+    # Attribute values never contain generated markup
+    for value in re.findall(r'href="([^"]*)"', out):
+        assert "<" not in value and ">" not in value
+
+
 async def test_html_export_end_to_end(storage, exporter):
     await _add(
         storage,
