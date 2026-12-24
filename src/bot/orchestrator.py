@@ -1011,6 +1011,9 @@ class MessageOrchestrator:
             async with self._chat_action(message, ChatAction.TYPING):
                 file = await voice.get_file()
                 audio = bytes(await file.download_as_bytearray())
+                # The size on the message is optional; this one is real.
+                if len(audio) > FileSizeLimit.FILESIZE_DOWNLOAD:
+                    raise TranscriptionError("voice note exceeds the download limit")
                 return await transcriber.transcribe(audio)
         except TranscriptionError:
             raise
@@ -1237,11 +1240,22 @@ class MessageOrchestrator:
                 await update.message.reply_text(f"File rejected: {error}")
                 return
 
-        # Size check
+        # Size check. Telegram may omit the size: download to learn it.
         max_size = 10 * 1024 * 1024
-        if document.file_size > max_size:
+        file_size = document.file_size
+        downloaded: Optional[bytearray] = None
+        if file_size is None:
+            try:
+                file = await document.get_file()
+                downloaded = await file.download_as_bytearray()
+            except Exception as e:
+                logger.warning("Document download failed", error_type=type(e).__name__)
+                await update.message.reply_text("Could not download the file.")
+                return
+            file_size = len(downloaded)
+        if file_size > max_size:
             await update.message.reply_text(
-                f"File too large ({document.file_size / 1024 / 1024:.1f}MB). Max: 10MB."
+                f"File too large ({file_size / 1024 / 1024:.1f}MB). Max: 10MB."
             )
             return
 
@@ -1266,8 +1280,10 @@ class MessageOrchestrator:
                 file_handler = None
 
         if not file_handler:
-            file = await document.get_file()
-            file_bytes = await file.download_as_bytearray()
+            file_bytes = downloaded
+            if file_bytes is None:
+                file = await document.get_file()
+                file_bytes = await file.download_as_bytearray()
             try:
                 content = file_bytes.decode("utf-8")
                 if len(content) > 50000:

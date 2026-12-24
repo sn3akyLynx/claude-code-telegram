@@ -567,6 +567,8 @@ async def handle_document(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         file_size=document.file_size,
     )
 
+    file_size = document.file_size
+
     try:
         # Validate filename using security validator
         if security_validator:
@@ -587,19 +589,26 @@ async def handle_document(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
                     )
                 return
 
-        # Check file size limits
+        # Check file size limits. Telegram may omit the size: download to
+        # learn it.
+        downloaded: Optional[bytearray] = None
+        if file_size is None:
+            file = await document.get_file()
+            downloaded = await file.download_as_bytearray()
+            file_size = len(downloaded)
+
         max_size = 10 * 1024 * 1024  # 10MB
-        if document.file_size > max_size:
+        if file_size > max_size:
             await update.message.reply_text(
                 f"❌ <b>File Too Large</b>\n\n"
                 f"Maximum file size: {max_size // 1024 // 1024}MB\n"
-                f"Your file: {document.file_size / 1024 / 1024:.1f}MB",
+                f"Your file: {file_size / 1024 / 1024:.1f}MB",
                 parse_mode="HTML",
             )
             return
 
         # Check rate limit for file processing
-        file_cost = _estimate_file_processing_cost(document.file_size)
+        file_cost = _estimate_file_processing_cost(file_size)
         if rate_limiter:
             allowed, limit_message = await rate_limiter.check_rate_limit(
                 user_id, file_cost
@@ -645,8 +654,10 @@ async def handle_document(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
 
         if not file_handler:
             # Fall back to basic file handling
-            file = await document.get_file()
-            file_bytes = await file.download_as_bytearray()
+            file_bytes = downloaded
+            if file_bytes is None:
+                file = await document.get_file()
+                file_bytes = await file.download_as_bytearray()
 
             # Try to decode as text
             try:
@@ -755,7 +766,7 @@ async def handle_document(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
                 file_path=document.file_name,
                 action="upload_processed",
                 success=True,
-                file_size=document.file_size,
+                file_size=file_size,
             )
 
     except Exception as e:
@@ -774,7 +785,7 @@ async def handle_document(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
                 file_path=document.file_name,
                 action="upload_failed",
                 success=False,
-                file_size=document.file_size,
+                file_size=file_size,
             )
 
         logger.error("Error processing document", error=str(e), user_id=user_id)

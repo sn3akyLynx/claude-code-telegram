@@ -8,6 +8,7 @@ Features:
 """
 
 import asyncio
+import contextlib
 from typing import Any, Callable, Dict, Optional
 
 import structlog
@@ -163,11 +164,13 @@ class ClaudeCodeBot:
                 # PTB would carry on with the next group after an ordinary
                 # exception. The message is left out: it can hold content or a
                 # token. CancelledError is not an Exception and propagates.
-                logger.error(
-                    "Middleware failed, update stopped",
-                    middleware=getattr(middleware_func, "__name__", None),
-                    error_type=type(e).__name__,
-                )
+                # A failing log call must not replace the stop.
+                with contextlib.suppress(Exception):
+                    logger.error(
+                        "Middleware failed, update stopped",
+                        middleware=getattr(middleware_func, "__name__", None),
+                        error_type=type(e).__name__,
+                    )
                 raise ApplicationHandlerStop() from e
 
             if not handler_called:

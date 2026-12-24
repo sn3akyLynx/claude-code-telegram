@@ -12,9 +12,14 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from structlog.testing import capture_logs
 from telegram import Chat, Message, Update, User
-from telegram.error import Forbidden, TimedOut
-from telegram.ext import ExtBot
+from telegram.constants import FileSizeLimit
+from telegram.error import BadRequest, Forbidden, TimedOut
+from telegram.ext import ExtBot, TypeHandler
 
+from src.bot import core
+from src.bot.features.image_handler import ImageHandler
+from src.bot.middleware.best_effort import best_effort
+from src.utils.constants import MAX_FILE_SIZE_BYTES
 from tests.unit.test_bot.test_update_authorization import (  # noqa: F401
     AUTHORIZED_USER_ID,
     UNAUTHORIZED_USER_ID,
@@ -341,3 +346,186 @@ async def test_cancellation_propagates(harness):
         await h.process(AUTHORIZED_USER_ID)
 
     h.assert_nothing_downstream()
+
+
+class StoreDown(Exception):
+    pass
+
+
+@pytest.mark.parametrize("error", [ValueError, KeyError, OSError, StoreDown])
+async def test_any_error_in_a_check_stops_the_update(harness, error):
+    h = harness()
+    await h.log_in()
+    h.deps["rate_limiter"].check_rate_limit.side_effect = error("boom")
+
+    await h.process(AUTHORIZED_USER_ID)
+
+    h.assert_nothing_downstream()
+
+
+async def test_update_stops_even_if_logging_the_failure_fails(harness, monkeypatch):
+    h = harness()
+    await h.log_in()
+    h.deps["rate_limiter"].check_rate_limit.side_effect = RuntimeError("boom")
+    log_error = MagicMock(side_effect=OSError("log sink closed"))
+    monkeypatch.setattr(core.logger, "error", log_error, raising=False)
+
+    await h.process(AUTHORIZED_USER_ID)
+
+    log_error.assert_called_once()
+    h.assert_nothing_downstream()
+
+
+CHANNEL = {"id": -1001, "type": "channel", "title": "Channel"}
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"channel_post": {"message_id": 1, "date": 1, "chat": CHANNEL, "text": "x"}},
+        {
+            "poll": {
+                "id": "poll",
+                "question": "q",
+                "options": [],
+                "total_voter_count": 0,
+                "is_closed": False,
+                "is_anonymous": True,
+                "type": "regular",
+                "allows_multiple_answers": False,
+                "allows_revoting": False,
+                "members_only": False,
+            }
+        },
+    ],
+    ids=["channel_post", "poll"],
+)
+async def test_update_without_a_user_reaches_no_handler(harness, body):
+    h = harness()
+    seen = AsyncMock()
+    h.app.add_handler(TypeHandler(Update, seen), group=99)
+
+    await h.app.process_update(Update.de_json({"update_id": 1, **body}, h.app.bot))
+
+    seen.assert_not_awaited()
+    h.assert_nothing_downstream()
+
+
+@pytest.mark.parametrize("agentic", [True, False], ids=["agentic", "classic"])
+async def test_rejected_upload_stops_the_update(harness, agentic):
+    h = harness(agentic)
+    await h.log_in()
+    h.deps["security_validator"].validate_filename.return_value = (False, "bad name")
+
+    await h.process(AUTHORIZED_USER_ID, "document")
+
+    h.assert_nothing_downstream()
+    assert "bad name" in h.send.await_args.kwargs["text"]
+
+
+async def test_best_effort_lets_cancellation_through():
+    async def cancelled():
+        raise asyncio.CancelledError
+
+    with pytest.raises(asyncio.CancelledError):
+        await best_effort(cancelled(), "step")
+
+
+async def test_best_effort_logs_the_error_type_only():
+    async def failing():
+        raise RuntimeError(f"{SECRET_TEXT} 123456:TEST")
+
+    with capture_logs() as logs:
+        await best_effort(failing(), "step")
+
+    assert logs == [
+        {
+            "event": "Non-essential middleware step failed",
+            "log_level": "error",
+            "step": "step",
+            "error_type": "RuntimeError",
+        }
+    ]
+
+
+def serve_file(h, content):
+    file = MagicMock()
+    file.download_as_bytearray = AsyncMock(return_value=bytearray(content))
+    h.download.return_value = file
+
+
+def sent_texts(h):
+    """Everything the chat was told, in new messages and in edits."""
+    calls = h.send.await_args_list + ExtBot.edit_message_text.await_args_list
+    return " ".join(str(call) for call in calls)
+
+
+async def upload_document(h, size=None):
+    update = make_update(h.app, AUTHORIZED_USER_ID, "document")
+    data = update.to_dict()
+    del data["message"]["document"]["file_size"]
+    if size is not None:
+        data["message"]["document"]["file_size"] = size
+    await h.app.process_update(Update.de_json(data, h.app.bot))
+
+
+@pytest.mark.parametrize("agentic", [True, False], ids=["agentic", "classic"])
+async def test_document_of_unknown_size_is_processed(harness, agentic):
+    h = harness(agentic)
+    await h.log_in()
+    serve_file(h, b"hello from the file")
+
+    await upload_document(h)
+
+    prompt = h.claude.run_command.await_args.kwargs["prompt"]
+    assert "hello from the file" in prompt
+
+
+@pytest.mark.parametrize("agentic", [True, False], ids=["agentic", "classic"])
+async def test_document_of_unknown_size_is_still_limited(harness, agentic):
+    h = harness(agentic)
+    await h.log_in()
+    serve_file(h, b"x" * (MAX_FILE_SIZE_BYTES + 1))
+
+    await upload_document(h)
+
+    h.claude.run_command.assert_not_awaited()
+    assert "too large" in sent_texts(h).lower()
+
+
+@pytest.mark.parametrize("agentic", [True, False], ids=["agentic", "classic"])
+async def test_unknown_size_download_failure_is_answered(harness, agentic):
+    h = harness(agentic)
+    await h.log_in()
+    h.download.side_effect = BadRequest("File is too big")
+
+    await upload_document(h)
+
+    h.claude.run_command.assert_not_awaited()
+    assert h.send.await_count == 1
+
+
+@pytest.mark.parametrize("agentic", [True, False], ids=["agentic", "classic"])
+@pytest.mark.parametrize("excess", [0, 1], ids=["at-limit", "over-limit"])
+async def test_photo_is_limited_by_its_real_size(harness, agentic, excess):
+    h = harness(agentic)
+    await h.log_in()
+    images = ImageHandler(config=MagicMock())
+    h.deps["features"] = MagicMock(get_image_handler=lambda: images)
+    serve_file(h, b"x" * (MAX_FILE_SIZE_BYTES + excess))
+
+    await h.process(AUTHORIZED_USER_ID, "photo")  # no file_size in the payload
+
+    assert h.claude.run_command.await_count == (0 if excess else 1)
+    assert ("too large" in sent_texts(h).lower()) is bool(excess)
+
+
+@pytest.mark.parametrize("excess", [0, 1], ids=["at-limit", "over-limit"])
+async def test_voice_note_is_limited_by_its_real_size(harness, excess):
+    h = harness()
+    await h.log_in()
+    serve_file(h, bytes(int(FileSizeLimit.FILESIZE_DOWNLOAD) + excess))
+
+    await h.process(AUTHORIZED_USER_ID, "voice")  # no file_size in the payload
+
+    assert h.transcriber.transcribe.await_count == (0 if excess else 1)
